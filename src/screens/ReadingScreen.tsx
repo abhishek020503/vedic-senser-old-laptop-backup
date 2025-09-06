@@ -8,8 +8,8 @@ import {
   Alert,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppDispatch, useAppSelector } from '../store';
 import { BluetoothService } from '../services/bluetooth/BluetoothService';
 import { BluetoothCommand } from '../types/Bluetooth';

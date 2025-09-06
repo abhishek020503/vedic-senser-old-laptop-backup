@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppDispatch, useAppSelector } from '../store';
 import {
   setLoading,
@@ -185,165 +186,169 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
-      <ScrollView
-        style={styles.scrollView}
-        showsVerticalScrollIndicator={false}
+    <SafeAreaView style={styles.container}>
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.headerTitle}>VedicSensor</Text>
-          <Text style={styles.headerSubtitle}>
-            Ayurvedic pulse analysis with dual data streams
-          </Text>
-        </View>
-
-        {/* Error Messages */}
-        {renderErrorMessages()}
-
-        {/* User Form */}
-        <View style={styles.formCard}>
-          <Text style={styles.formTitle}>User Information</Text>
-
-          {/* Name Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Full Name *</Text>
-            <TextInput
-              style={styles.textInput}
-              value={name}
-              onChangeText={setName}
-              placeholder="Enter your full name"
-              editable={!isLoading}
-            />
-          </View>
-          {/* Intensity Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Intensity *</Text>
-            <TextInput
-              style={styles.textInput}
-              value={intensity}
-              onChangeText={setIntensity}
-              placeholder="Enter intensity level"
-              editable={!isLoading}
-            />
+        <ScrollView
+          style={styles.scrollView}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Header */}
+          <View style={styles.header}>
+            <Text style={styles.headerTitle}>VedicSensor</Text>
+            <Text style={styles.headerSubtitle}>
+              Ayurvedic pulse analysis with dual data streams
+            </Text>
           </View>
 
-          {/* Identifier Section */}
-          <Text style={styles.sectionTitle}>Identifier (Choose one)</Text>
+          {/* Error Messages */}
+          {renderErrorMessages()}
 
-          {/* Barcode ID Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Customer ID / Barcode</Text>
-            <View style={styles.inputWithButton}>
+          {/* User Form */}
+          <View style={styles.formCard}>
+            <Text style={styles.formTitle}>User Information</Text>
+
+            {/* Name Field */}
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Full Name *</Text>
               <TextInput
-                style={[styles.textInput, styles.textInputWithButton]}
-                value={barcodeId}
-                onChangeText={setBarcodeId}
-                placeholder="Optional - or use phone number below"
+                style={styles.textInput}
+                value={name}
+                onChangeText={setName}
+                placeholder="Enter your full name"
                 editable={!isLoading}
               />
-              <TouchableOpacity
-                style={styles.scanButton}
-                onPress={handleBarcodePress}
-                disabled={isLoading}
-              >
-                <Text style={styles.scanButtonText}>📷</Text>
-              </TouchableOpacity>
             </View>
-          </View>
-
-          {/* Phone Number Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Phone Number</Text>
-            <TextInput
-              style={styles.textInput}
-              value={phoneNumber}
-              onChangeText={setPhoneNumber}
-              placeholder="Optional - or use customer ID above"
-              keyboardType="phone-pad"
-              editable={!isLoading}
-            />
-          </View>
-
-          <Text style={styles.helpText}>
-            Note: Provide either Customer ID or Phone Number (at least one is
-            required)
-          </Text>
-        </View>
-
-        {/* Current User Status */}
-        {user && (
-          <View style={styles.statusCard}>
-            <Text style={styles.statusIcon}>✅</Text>
-            <View style={styles.statusContent}>
-              <Text style={styles.statusTitle}>Current User: {user.name}</Text>
-              <Text style={styles.statusSubtitle}>
-                ID: {UserUtils.getExportName(user)}
-              </Text>
+            {/* Intensity Field */}
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Intensity *</Text>
+              <TextInput
+                style={styles.textInput}
+                value={intensity}
+                onChangeText={setIntensity}
+                placeholder="Enter intensity level"
+                editable={!isLoading}
+              />
             </View>
-          </View>
-        )}
-        {/* Barcode Scanner Modal */}
-        <BarcodeScannerScreen
-          visible={showBarcodeScanner}
-          onBarcodeScanned={handleBarcodeScanned}
-          onClose={handleCloseBarcodeScanner}
-        />
 
-        {/* Action Buttons */}
-        <View style={styles.buttonContainer}>
-          <TouchableOpacity
-            style={[styles.primaryButton, isLoading && styles.disabledButton]}
-            onPress={handleSaveAndProceed}
-            disabled={isLoading}
-          >
-            <Text style={styles.primaryButtonText}>
-              {isLoading ? 'Saving...' : 'Connect to VPKx Device'}
+            {/* Identifier Section */}
+            <Text style={styles.sectionTitle}>Identifier (Choose one)</Text>
+
+            {/* Barcode ID Field */}
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Customer ID / Barcode</Text>
+              <View style={styles.inputWithButton}>
+                <TextInput
+                  style={[styles.textInput, styles.textInputWithButton]}
+                  value={barcodeId}
+                  onChangeText={setBarcodeId}
+                  placeholder="Optional - or use phone number below"
+                  editable={!isLoading}
+                />
+                <TouchableOpacity
+                  style={styles.scanButton}
+                  onPress={handleBarcodePress}
+                  disabled={isLoading}
+                >
+                  <Text style={styles.scanButtonText}>📷</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Phone Number Field */}
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Phone Number</Text>
+              <TextInput
+                style={styles.textInput}
+                value={phoneNumber}
+                onChangeText={setPhoneNumber}
+                placeholder="Optional - or use customer ID above"
+                keyboardType="phone-pad"
+                editable={!isLoading}
+              />
+            </View>
+
+            <Text style={styles.helpText}>
+              Note: Provide either Customer ID or Phone Number (at least one is
+              required)
             </Text>
-          </TouchableOpacity>
+          </View>
 
+          {/* Current User Status */}
           {user && (
+            <View style={styles.statusCard}>
+              <Text style={styles.statusIcon}>✅</Text>
+              <View style={styles.statusContent}>
+                <Text style={styles.statusTitle}>
+                  Current User: {user.name}
+                </Text>
+                <Text style={styles.statusSubtitle}>
+                  ID: {UserUtils.getExportName(user)}
+                </Text>
+              </View>
+            </View>
+          )}
+          {/* Barcode Scanner Modal */}
+          <BarcodeScannerScreen
+            visible={showBarcodeScanner}
+            onBarcodeScanned={handleBarcodeScanned}
+            onClose={handleCloseBarcodeScanner}
+          />
+
+          {/* Action Buttons */}
+          <View style={styles.buttonContainer}>
             <TouchableOpacity
-              style={[
-                styles.secondaryButton,
-                isLoading && styles.disabledButton,
-              ]}
-              onPress={handleClearUserAndStartFresh}
+              style={[styles.primaryButton, isLoading && styles.disabledButton]}
+              onPress={handleSaveAndProceed}
               disabled={isLoading}
             >
-              <Text style={styles.secondaryButtonText}>
-                Clear User & Start Fresh
+              <Text style={styles.primaryButtonText}>
+                {isLoading ? 'Saving...' : 'Connect to VPKx Device'}
               </Text>
             </TouchableOpacity>
-          )}
-        </View>
 
-        {/* Info Section */}
-        <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>Reading Process</Text>
-          <Text style={styles.infoText}>• Fill user information above</Text>
-          <Text style={styles.infoText}>
-            • Connect to VPKx Bluetooth device
-          </Text>
-          <Text style={styles.infoText}>
-            • Commands: Reset(r) → Start(s) → Next(w)/Previous(p)
-          </Text>
-          <Text style={styles.infoText}>
-            • Take readings: Vata → Pitta → Kapha (30 each)
-          </Text>
-          <Text style={styles.infoText}>
-            • Export data and submit to server
-          </Text>
-          <Text style={styles.infoSubtext}>
-            Target: 30 readings per position (90 total){'\n'}
-            Data: Separated Naadi + PPG streams with timestamps
-          </Text>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+            {user && (
+              <TouchableOpacity
+                style={[
+                  styles.secondaryButton,
+                  isLoading && styles.disabledButton,
+                ]}
+                onPress={handleClearUserAndStartFresh}
+                disabled={isLoading}
+              >
+                <Text style={styles.secondaryButtonText}>
+                  Clear User & Start Fresh
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Info Section */}
+          <View style={styles.infoCard}>
+            <Text style={styles.infoTitle}>Reading Process</Text>
+            <Text style={styles.infoText}>• Fill user information above</Text>
+            <Text style={styles.infoText}>
+              • Connect to VPKx Bluetooth device
+            </Text>
+            <Text style={styles.infoText}>
+              • Commands: Reset(r) → Start(s) → Next(w)/Previous(p)
+            </Text>
+            <Text style={styles.infoText}>
+              • Take readings: Vata → Pitta → Kapha (30 each)
+            </Text>
+            <Text style={styles.infoText}>
+              • Export data and submit to server
+            </Text>
+            <Text style={styles.infoSubtext}>
+              Target: 30 readings per position (90 total){'\n'}
+              Data: Separated Naadi + PPG streams with timestamps
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 };
 
