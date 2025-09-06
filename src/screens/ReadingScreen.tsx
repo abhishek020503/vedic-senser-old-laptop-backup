@@ -25,10 +25,12 @@ import {
 } from '../store/slices/readingSlice';
 import { ReadingScreenProps } from '../navigation/AppNavigator';
 import { ExcelExportService } from '../services/export/ExcelExportService';
+import { ApiService } from '../services/api/ApiService';
 
 export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   const dispatch = useAppDispatch();
   const bluetoothService = BluetoothService.getInstance();
+  const apiService = ApiService.getInstance(); // Added API service
 
   // Redux state
   const { isConnected, connectedDevice } = useAppSelector(
@@ -47,6 +49,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   const { ppgReadings } = useAppSelector(state => state.reading);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false); // Added submission state
 
   useEffect(() => {
     if (!isConnected) {
@@ -193,6 +196,103 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
         },
       },
     ]);
+  };
+
+  // Submit to Server functionality
+  const handleSubmitToServer = async () => {
+    if (!user) {
+      Alert.alert('Error', 'User information not found');
+      return;
+    }
+
+    // Collect all Naadi readings from all positions
+    const allNaadiReadings = [
+      ...naadiReadings.vat,
+      ...naadiReadings.pit,
+      ...naadiReadings.kaf,
+    ];
+
+    // Get submission status
+    const submissionStatus = apiService.getSubmissionStatus(
+      allNaadiReadings,
+      user,
+    );
+
+    if (!submissionStatus.canSubmit) {
+      Alert.alert('Cannot Submit', submissionStatus.reason || 'Unknown error');
+      return;
+    }
+
+    // Show confirmation dialog
+    Alert.alert(
+      'Submit to Server',
+      `Submit ${submissionStatus.readingCount} readings to server?\n\nUser: ${user.name}\nID: ${submissionStatus.userId}\n\nThis will send data to:\nmadmachines.datasyndicate.in`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Submit',
+          style: 'default',
+          onPress: performSubmission,
+        },
+      ],
+    );
+  };
+
+  const performSubmission = async () => {
+    if (!user || !connectedDevice) {
+      Alert.alert('Error', 'Missing user or device information');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+
+      // Collect all Naadi readings from all positions
+      const allNaadiReadings = [
+        ...naadiReadings.vat,
+        ...naadiReadings.pit,
+        ...naadiReadings.kaf,
+      ];
+
+      // Submit to server (matches Flutter implementation)
+      await apiService.submitReadings({
+        readings: allNaadiReadings,
+        user: user,
+        deviceId: connectedDevice.id,
+      });
+
+      Alert.alert(
+        'Success',
+        `Successfully submitted ${allNaadiReadings.length} readings to server!`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              // Optionally navigate back to home after successful submission
+              console.log('Readings submitted successfully');
+            },
+          },
+        ],
+      );
+    } catch (error) {
+      console.error('Submission error:', error);
+
+      Alert.alert(
+        'Submission Failed',
+        `Failed to submit data to server:\n\n${
+          error instanceof Error ? error.message : 'Unknown error'
+        }\n\nPlease check your internet connection and try again.`,
+        [
+          { text: 'Cancel' },
+          {
+            text: 'Retry',
+            onPress: performSubmission,
+          },
+        ],
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleResetCurrentPosition = () => {
@@ -411,6 +511,24 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
             >
               <Text style={styles.buttonText}>
                 {isLoading ? 'Exporting...' : 'Export Data'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* NEW: Submit to Server Button */}
+          <View style={styles.resetControls}>
+            <TouchableOpacity
+              style={[
+                styles.button,
+                styles.submitButton,
+                (isCapturing || isLoading || isSubmitting) &&
+                  styles.disabledButton,
+              ]}
+              onPress={handleSubmitToServer}
+              disabled={isCapturing || isLoading || isSubmitting}
+            >
+              <Text style={styles.buttonText}>
+                {isSubmitting ? 'Submitting...' : 'Submit to Server'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -663,6 +781,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     marginBottom: 4,
+  },
+  submitButton: {
+    backgroundColor: '#8BC34A',
   },
   totalText: {
     fontSize: 16,
