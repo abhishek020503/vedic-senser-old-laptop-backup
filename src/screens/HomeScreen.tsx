@@ -35,14 +35,12 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [barcodeId, setBarcodeId] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [formErrors, setFormErrors] = useState<string[]>([]);
-  const [intensity, setIntensity] = useState('');
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
 
   // Load saved user data on component mount
   useEffect(() => {
     if (user) {
       setName(user.name);
-      setIntensity(user.intensity);
       setBarcodeId(user.barcodeId || '');
       setPhoneNumber(user.phoneNumber || '');
     }
@@ -53,12 +51,11 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
     if (error) {
       dispatch(setError(null));
     }
-  }, [name, intensity, barcodeId, phoneNumber]);
+  }, [name, barcodeId, phoneNumber]);
 
   const validateAndSave = (): boolean => {
     const userData: Partial<User> = {
       name: name.trim(),
-      intensity: intensity.trim(),
       barcodeId: barcodeId.trim() || undefined,
       phoneNumber: phoneNumber.trim() || undefined,
     };
@@ -84,7 +81,6 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
     try {
       const newUser: User = {
         name: name.trim(),
-        intensity: intensity.trim(),
         barcodeId: barcodeId.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
       };
@@ -112,7 +108,6 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
           onPress: () => {
             dispatch(clearAllUserData());
             setName('');
-            setIntensity('');
             setBarcodeId('');
             setPhoneNumber('');
             setFormErrors([]);
@@ -218,17 +213,6 @@ const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                 value={name}
                 onChangeText={setName}
                 placeholder="Enter your full name"
-                editable={!isLoading}
-              />
-            </View>
-            {/* Intensity Field */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Intensity *</Text>
-              <TextInput
-                style={styles.textInput}
-                value={intensity}
-                onChangeText={setIntensity}
-                placeholder="Enter intensity level"
                 editable={!isLoading}
               />
             </View>

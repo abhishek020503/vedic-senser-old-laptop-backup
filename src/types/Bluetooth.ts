@@ -11,6 +11,9 @@ export enum BluetoothCommand {
   NEXT = 'w',
   PREVIOUS = 'p',
   RESET = 'r',
+  INTENSITY_4f = 'a',
+  INTENSITY_3f = 'b',
+  INTENSITY_2f = 'c',
 }
 
 export interface BluetoothState {

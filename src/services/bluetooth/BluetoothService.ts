@@ -492,6 +492,12 @@ export class BluetoothService {
       case BluetoothCommand.PREVIOUS:
         // Position changes handled by UI
         break;
+      case BluetoothCommand.INTENSITY_4f:
+      case BluetoothCommand.INTENSITY_3f:
+      case BluetoothCommand.INTENSITY_2f:
+        // Intensity changes - no internal state changes needed
+        console.log('🎛️ Intensity changed to:', command);
+        break;
     }
   }
 

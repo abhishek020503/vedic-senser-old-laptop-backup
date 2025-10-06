@@ -23,8 +23,11 @@ import {
   resetCurrentPosition,
   initializeReading,
 } from '../store/slices/readingSlice';
+import { clearAllUserData } from '../store/slices/appSlice';
 import { ReadingScreenProps } from '../navigation/AppNavigator';
 import { ExcelExportService } from '../services/export/ExcelExportService';
+import { SubmissionSuccessDialog } from '../components/SubmissionSuccessDialog';
+import { ReadingUtils } from '../services/data/ReadingUtils';
 import { ApiService } from '../services/api/ApiService';
 
 export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
@@ -50,6 +53,9 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false); // Added submission state
+  const [showSuccessDialog, setShowSuccessDialog] = useState(false);
+  const [submissionSummary, setSubmissionSummary] = useState<any>(null);
+  const [currentIntensity, setCurrentIntensity] = useState<'High' | 'Medium' | 'Low'>('Medium');
 
   useEffect(() => {
     if (!isConnected) {
@@ -93,8 +99,50 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 
   // 🎯 CORE: Stop Capture
   const handleStopCapture = () => {
-    bluetoothService.stopCaptureInternal();
-    dispatch(stopCapture());
+    console.log('🛑 Stop capture button pressed');
+    console.log('🛑 Current isCapturing state:', isCapturing);
+    console.log('🛑 Current isLoading state:', isLoading);
+    
+    try {
+      bluetoothService.stopCaptureInternal();
+      dispatch(stopCapture());
+      console.log('🛑 Stop capture completed successfully');
+    } catch (error) {
+      console.error('🛑 Stop capture error:', error);
+      Alert.alert('Error', `Failed to stop capture: ${error}`);
+    }
+  };
+
+  // 🎯 CORE: Intensity Control
+  const handleIntensityChange = async (intensityCommand: BluetoothCommand) => {
+    if (!isConnected) {
+      Alert.alert('Error', 'Device not connected');
+      return;
+    }
+
+    try {
+      setIsLoading(true);
+      await bluetoothService.sendCommand(intensityCommand);
+      
+      // Update current intensity display
+      switch (intensityCommand) {
+        case BluetoothCommand.INTENSITY_4f:
+          setCurrentIntensity('High');
+          break;
+        case BluetoothCommand.INTENSITY_3f:
+          setCurrentIntensity('Medium');
+          break;
+        case BluetoothCommand.INTENSITY_2f:
+          setCurrentIntensity('Low');
+          break;
+      }
+      
+      console.log('📤 Intensity changed to:', intensityCommand, 'Display:', currentIntensity);
+    } catch (error) {
+      Alert.alert('Error', `Failed to change intensity: ${error}`);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   // 🎯 CORE: Position Navigation
@@ -261,19 +309,13 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
         deviceId: connectedDevice.id,
       });
 
-      Alert.alert(
-        'Success',
-        `Successfully submitted ${allNaadiReadings.length} readings to server!`,
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              // Optionally navigate back to home after successful submission
-              console.log('Readings submitted successfully');
-            },
-          },
-        ],
-      );
+      // Create summary for dialog
+      const summary = ReadingUtils.createSummaryFromReadings(naadiReadings);
+      setSubmissionSummary({
+        summary,
+        totalReadings: allNaadiReadings.length,
+      });
+      setShowSuccessDialog(true);
     } catch (error) {
       console.error('Submission error:', error);
 
@@ -350,6 +392,48 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
           </View>
         </View>
 
+        {/* 🎛️ Intensity Selection */}
+        <View style={styles.intensitySelectionContainer}>
+          <Text style={styles.intensitySelectionLabel}>Sensor Intensity</Text>
+          <View style={styles.intensitySelectionButtons}>
+            <TouchableOpacity
+              style={[
+                styles.intensitySelectionButton,
+                currentIntensity === 'High' && styles.intensitySelectionActive,
+                isLoading && styles.disabledButton,
+              ]}
+              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_4f)}
+              disabled={isLoading}
+            >
+              <Text style={styles.intensitySelectionText}>4f</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.intensitySelectionButton,
+                currentIntensity === 'Medium' && styles.intensitySelectionActive,
+                isLoading && styles.disabledButton,
+              ]}
+              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_3f)}
+              disabled={isLoading}
+            >
+              <Text style={styles.intensitySelectionText}>3f</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.intensitySelectionButton,
+                currentIntensity === 'Low' && styles.intensitySelectionActive,
+                isLoading && styles.disabledButton,
+              ]}
+              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_2f)}
+              disabled={isLoading}
+            >
+              <Text style={styles.intensitySelectionText}>2f</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* 🎯 Position Status Cards */}
         <View style={styles.positionContainer}>
           <Text style={styles.sectionTitle}>Position Progress</Text>
@@ -423,12 +507,20 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
                 styles.stopButton,
                 (!isCapturing || isLoading) && styles.disabledButton,
               ]}
-              onPress={handleStopCapture}
+              onPress={() => {
+                console.log('🛑 Stop button onPress triggered');
+                console.log('🛑 isCapturing:', isCapturing, 'isLoading:', isLoading);
+                console.log('🛑 Button disabled:', !isCapturing || isLoading);
+                handleStopCapture();
+              }}
               disabled={!isCapturing || isLoading}
             >
-              <Text style={styles.buttonText}>Stop Capture</Text>
+              <Text style={styles.buttonText}>
+                Stop Capture {!isCapturing ? '(Not Capturing)' : ''}
+              </Text>
             </TouchableOpacity>
           </View>
+
 
           {/* Navigation Controls */}
           <View style={styles.navigationControls}>
@@ -556,6 +648,38 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
           </Text>
         </View>
       </ScrollView>
+
+      {/* Success Dialog */}
+      {submissionSummary && user && (
+        <SubmissionSuccessDialog
+          visible={showSuccessDialog}
+          onClose={() => {
+            // Reset all data and navigate back to home
+            console.log('🔄 Resetting all data after successful submission');
+            
+            // Clear user data
+            dispatch(clearAllUserData());
+            
+            // Reset all readings
+            dispatch(resetAllReadings());
+            
+            // Reset device state
+            bluetoothService.resetDevice();
+            
+            // Close dialog
+            setShowSuccessDialog(false);
+            setSubmissionSummary(null);
+            
+            // Navigate back to home screen
+            navigation.navigate('Home');
+            
+            console.log('✅ All data reset and navigated to home screen');
+          }}
+          user={user}
+          summary={submissionSummary.summary}
+          totalReadings={submissionSummary.totalReadings}
+        />
+      )}
     </SafeAreaView>
   );
 };
@@ -819,5 +943,52 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     textAlign: 'center',
+  },
+  intensitySelectionContainer: {
+    backgroundColor: '#F8F9FA',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E9ECEF',
+  },
+  intensitySelectionLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#495057',
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  intensitySelectionButtons: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  intensitySelectionButton: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#DEE2E6',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  intensitySelectionActive: {
+    backgroundColor: '#E3F2FD',
+    borderColor: '#2196F3',
+    borderWidth: 3,
+    shadowOpacity: 0.15,
+    elevation: 3,
+  },
+  intensitySelectionText: {
+    color: '#212529',
+    fontWeight: '600',
+    fontSize: 14,
   },
 });

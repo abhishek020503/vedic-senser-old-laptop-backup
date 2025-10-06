@@ -4,7 +4,6 @@ export interface User {
   name: string;
   barcodeId?: string;
   phoneNumber?: string;
-  intensity: string;
 }
 
 export class UserUtils {
@@ -33,10 +32,6 @@ export class UserUtils {
 
     if (!user.barcodeId && !user.phoneNumber) {
       errors.push('Either Customer ID or Phone Number is required');
-    }
-    
-    if (!user.intensity || user.intensity.trim().length === 0) {
-      errors.push('Intensity is required');
     }
 
     if (
