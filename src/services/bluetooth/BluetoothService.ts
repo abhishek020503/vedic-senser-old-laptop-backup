@@ -36,7 +36,14 @@ export class BluetoothService {
   private currentPosition: Position = 'vat';
   private isCapturing: boolean = false;
   private readingCounts = { vat: 0, pit: 0, kaf: 0 };
-  private readonly TARGET_READINGS_PER_POSITION = 30;
+  private readonly TARGET_READINGS_PER_POSITION = 30; // Naadi readings per position
+  
+  // 🎯 PPG BATCHING: Performance optimization for high-frequency data
+  private ppgBatch: PpgReading[] = [];
+  private readonly PPG_BATCH_SIZE = 1000; // Batch 1000 PPG readings at a time for better performance
+  private readonly PPG_TARGET_PER_POSITION = 5000; // 5k PPG readings per position
+  private ppgBatchTimer: any = null;
+  private ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 }; // Track PPG readings per position
 
   private constructor() {
     this.bleManager = new BleManager();
@@ -268,7 +275,7 @@ export class BluetoothService {
         },
       );
 
-      console.log('✅ Naadi data notifications enabled');
+      // Naadi data notifications enabled
     } catch (error) {
       console.error('❌ Setup data notifications error:', error);
     }
@@ -305,8 +312,15 @@ export class BluetoothService {
 
     try {
       const decoded = atob(base64Data);
-      console.log('📊 Received Naadi data:', decoded);
+      this.processNaadiDataFromDecoded(decoded);
+    } catch (error) {
+      // No logging for maximum performance
+    }
+  }
 
+  // 🎯 CORE: Process Naadi data from already decoded string (performance optimization)
+  private processNaadiDataFromDecoded(decoded: string): void {
+    try {
       let parsedData: number[] | null = null;
 
       // Method 1: Check for NAADI: prefix
@@ -318,7 +332,7 @@ export class BluetoothService {
             parsedData = parsed.map(v => Number(v));
           }
         } catch (e) {
-          console.log('📊 JSON parse failed, trying other methods');
+          // No logging for maximum performance
         }
       }
 
@@ -330,7 +344,7 @@ export class BluetoothService {
             parsedData = parsed.map(v => Number(v));
           }
         } catch (e) {
-          console.log('📊 Direct JSON parse failed');
+          // No logging for maximum performance
         }
       }
 
@@ -355,11 +369,9 @@ export class BluetoothService {
 
       if (parsedData && parsedData.length >= 4) {
         this.processNaadiReading(parsedData);
-      } else {
-        console.warn('⚠️ Could not parse Naadi data:', decoded);
       }
     } catch (error) {
-      console.error('❌ Naadi data processing error:', error);
+      // No logging for maximum performance
     }
   }
 
@@ -387,8 +399,7 @@ export class BluetoothService {
         amount = kaf;
         break;
       default:
-        console.error('❌ Unknown position:', this.currentPosition);
-        return;
+        return; // Unknown position, skip processing
     }
 
     const reading: NaadiReading = {
@@ -411,15 +422,11 @@ export class BluetoothService {
     ) {
       this.stopCaptureInternal();
       store.dispatch(stopCapture());
-      console.log(
-        `🎯 Auto-stopped at ${
-          this.readingCounts[this.currentPosition]
-        } readings for ${this.currentPosition.toUpperCase()}`,
-      );
+      // No logging for maximum performance
     }
   }
 
-  // 🎯 CORE: PPG Data Processing (high-frequency)
+  // 🎯 CORE: PPG Data Processing (high-frequency with batching)
   private handlePpgData(base64Data: string): void {
     if (!this.isCapturing) {
       return; // Only process when capturing
@@ -433,7 +440,8 @@ export class BluetoothService {
         decoded.startsWith('NAADI:') ||
         (decoded.includes(',') && decoded.split(',').length >= 4)
       ) {
-        this.handleNaadiData(base64Data);
+        // Process as Naadi data directly (avoid double decoding)
+        this.processNaadiDataFromDecoded(decoded);
         return;
       }
 
@@ -450,14 +458,59 @@ export class BluetoothService {
           timestamp: Date.now(),
         };
 
-        // Dispatch to Redux store
-        store.dispatch(addPpgReading(ppgReading));
+        // Add to batch instead of dispatching immediately
+        this.ppgBatch.push(ppgReading);
+        
+        // Update PPG count for current position
+        this.ppgReadingCounts[this.currentPosition]++;
+        
+        // Process batch when it reaches the batch size
+        if (this.ppgBatch.length >= this.PPG_BATCH_SIZE) {
+          this.flushPpgBatch();
+        }
+        
+        // 🎯 AUTO-STOP: Stop capture when PPG target is reached (if Naadi also complete)
+        if (this.ppgReadingCounts[this.currentPosition] >= this.PPG_TARGET_PER_POSITION &&
+            this.readingCounts[this.currentPosition] >= this.TARGET_READINGS_PER_POSITION) {
+          this.stopCaptureInternal();
+          store.dispatch(stopCapture());
+        }
       }
     } catch (error) {
-      // PPG errors are common due to high frequency - only log occasionally
-      if (Date.now() % 1000 < 50) {
-        console.error('❌ PPG data processing error:', error);
-      }
+      // No logging for maximum performance
+    }
+  }
+
+  // 🎯 PPG BATCHING: Flush accumulated PPG readings to Redux
+  private flushPpgBatch(): void {
+    if (this.ppgBatch.length === 0) return;
+
+    // Dispatch all batched readings at once
+    this.ppgBatch.forEach(reading => {
+      store.dispatch(addPpgReading(reading));
+    });
+
+    // Clear the batch
+    this.ppgBatch = [];
+  }
+
+  // 🎯 PPG BATCHING: Start periodic flush timer
+  private startPpgBatchTimer(): void {
+    if (this.ppgBatchTimer) {
+      clearInterval(this.ppgBatchTimer);
+    }
+    
+    // Flush batch every 500ms to ensure data doesn't get stuck
+    this.ppgBatchTimer = setInterval(() => {
+      this.flushPpgBatch();
+    }, 500);
+  }
+
+  // 🎯 PPG BATCHING: Stop periodic flush timer
+  private stopPpgBatchTimer(): void {
+    if (this.ppgBatchTimer) {
+      clearInterval(this.ppgBatchTimer);
+      this.ppgBatchTimer = null;
     }
   }
 
@@ -470,12 +523,12 @@ export class BluetoothService {
     try {
       const commandData = btoa(command);
       await this.commandCharacteristic.writeWithResponse(commandData);
-      console.log('📤 Sent command:', command);
+      // No logging for maximum performance
 
       // Handle command effects
       this.handleCommandSent(command);
     } catch (error) {
-      console.error('❌ Send command error:', error);
+      // No logging for maximum performance
       throw new Error(`Failed to send command: ${error}`);
     }
   }
@@ -496,7 +549,7 @@ export class BluetoothService {
       case BluetoothCommand.INTENSITY_3f:
       case BluetoothCommand.INTENSITY_2f:
         // Intensity changes - no internal state changes needed
-        console.log('🎛️ Intensity changed to:', command);
+        // No logging for maximum performance
         break;
     }
   }
@@ -519,16 +572,13 @@ export class BluetoothService {
 
   private startCaptureInternal(): void {
     this.isCapturing = true;
-    console.log(
-      `🚀 Started capturing for ${this.currentPosition.toUpperCase()} position`,
-    );
+    this.startPpgBatchTimer(); // Start PPG batching timer
   }
 
   public stopCaptureInternal(): void {
     this.isCapturing = false;
-    console.log(
-      `⏹️ Stopped capturing for ${this.currentPosition.toUpperCase()} position`,
-    );
+    this.flushPpgBatch(); // Flush any remaining PPG data
+    this.stopPpgBatchTimer(); // Stop PPG batching timer
   }
 
   // 🎯 CORE: Position Management
@@ -565,15 +615,19 @@ export class BluetoothService {
     this.isCapturing = false;
     this.currentPosition = 'vat';
     this.readingCounts = { vat: 0, pit: 0, kaf: 0 };
-    console.log('🔄 Device reset - Back to VAT position');
+    this.ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 }; // Reset PPG counts
+    this.flushPpgBatch(); // Flush any remaining PPG data
+    this.stopPpgBatchTimer(); // Stop PPG batching timer
   }
 
   public resetPositionReadingCount(position: Position): void {
     this.readingCounts[position] = 0;
+    this.ppgReadingCounts[position] = 0; // Also reset PPG count for position
   }
 
   public resetAllReadingCounts(): void {
     this.readingCounts = { vat: 0, pit: 0, kaf: 0 } as Record<Position, number>;
+    this.ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 } as Record<Position, number>; // Also reset PPG counts
   }
 
   // Status methods
@@ -607,7 +661,6 @@ export class BluetoothService {
       this.ppgSubscription = null;
 
       this.resetStateInternal();
-      console.log('🔌 Disconnected from device');
     } catch (error) {
       console.error('❌ Disconnect error:', error);
     }

@@ -29,7 +29,8 @@ export const store = configureStore({
     getDefaultMiddleware({
       serializableCheck: {
         ignoredActions: ['persist/PERSIST', 'persist/REHYDRATE'],
-        ignoredPaths: ['register'],
+        ignoredPaths: ['register', 'reading.naadiReadings', 'reading.ppgReadings'],
+        warnAfter: 128, // Increase warning threshold from 32ms to 128ms
       },
     }),
 });

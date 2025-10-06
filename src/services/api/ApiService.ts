@@ -18,8 +18,8 @@ export class ApiService {
   }
 
   /**
-   * Submit Naadi readings to server - NO CACHING/RETRY MECHANISM
-   * Matches Flutter implementation exactly
+   * Submit Naadi readings to server - Individual API calls with shared batch_id
+   * Each reading is sent as a separate API request but shares the same batch_id
    */
   public async submitReadings({
     readings,
@@ -43,16 +43,12 @@ export class ApiService {
     const batchId = Date.now();
 
     try {
-      console.log(
-        `🌐 Submitting ${readings.length} Naadi readings to server individually...`,
-      );
-      console.log(`📊 User: ${user.name} (${UserUtils.getUserId(user)})`);
-      console.log(`📱 Device: ${deviceId}`);
-      console.log(`📦 Batch ID: ${batchId}`);
+      // Submitting readings to server individually
 
-      for (const reading of readings) {
+      // Submit all readings concurrently using Promise.all()
+
+      const apiPromises = readings.map(async (reading, index) => {
         const payload = {
-          // Send a list containing the single reading
           pulses: [this.naadiReadingToJson(reading)],
           batch_id: batchId,
           user_id: UserUtils.getUserId(user),
@@ -60,27 +56,27 @@ export class ApiService {
           device_id: deviceId,
         };
 
-        console.log(
-          `  -> Submitting reading for ${reading.metricName} at ${reading.timestamp}...`,
-        );
+        try {
+          const response = await this.makeRequest('/pulse-data', 'POST', payload);
+          
+          if (response.status !== 200 && response.status !== 201) {
+            throw new Error(
+              `Server returned ${response.status}: ${response.statusText} for reading ${index + 1}`,
+            );
+          }
 
-        const response = await this.makeRequest('/pulse-data', 'POST', payload);
-
-        if (response.status !== 200 && response.status !== 201) {
-          // If any reading fails, throw an exception and stop the process
-          throw new Error(
-            `Server returned ${response.status} for a reading: ${response.statusText}`,
-          );
+          return { success: true, index: index + 1 };
+        } catch (error) {
+          throw new Error(`Failed to submit reading ${index + 1}: ${error}`);
         }
-      }
+      });
 
-      console.log(
-        `✅ All ${readings.length} Naadi readings submitted successfully.`,
-      );
+      // Wait for all API calls to complete
+      const results = await Promise.all(apiPromises);
+      
+      // All readings submitted successfully
     } catch (error) {
-      console.log(
-        `❌ API submission failed during individual reading upload: ${error}`,
-      );
+      // API submission failed during individual reading upload
       // NO CACHING - throw error immediately
       throw error;
     }

@@ -109,16 +109,10 @@ const readingSlice = createSlice({
         state.sessionStartTime = Date.now();
       }
       state.error = null;
-      console.log(
-        `🚀 Started capturing for ${state.currentPosition.toUpperCase()} position`,
-      );
     },
 
     stopCapture: state => {
       state.isCapturing = false;
-      console.log(
-        `⏹️ Stopped capturing for ${state.currentPosition.toUpperCase()} position`,
-      );
     },
 
     // Position management (matching Flutter PositionManager)
@@ -208,14 +202,7 @@ const readingSlice = createSlice({
       // Add to correct position array
       state.ppgReadings[position].push(reading);
 
-      // Note: PPG readings are high-frequency, so we don't log every one to avoid spam
-      if (state.ppgReadings[position].length % 100 === 0) {
-        console.log(
-          `📈 PPG readings for ${position.toUpperCase()}: ${
-            state.ppgReadings[position].length
-          } total`,
-        );
-      }
+      // PPG readings are high-frequency, no logging for performance
     },
 
     // Reset operations (matching Flutter reset functions)
@@ -237,7 +224,7 @@ const readingSlice = createSlice({
       state.currentPressure = null;
       state.isCapturing = false;
       state.isAllPositionsComplete = false;
-      console.log('🔄 All readings reset - Back to VAT position');
+      // All readings reset - Back to VAT position
     },
 
     resetCurrentPosition: state => {
@@ -248,7 +235,7 @@ const readingSlice = createSlice({
       state.latestNaadiReading = null;
       state.currentPressure = null;
       state.isAllPositionsComplete = false;
-      console.log(`🔄 ${position.toUpperCase()} position reset`);
+      // Position reset
     },
 
     // Export and submission state

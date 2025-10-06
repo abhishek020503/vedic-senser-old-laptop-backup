@@ -24,6 +24,10 @@ import {
   initializeReading,
 } from '../store/slices/readingSlice';
 import { clearAllUserData } from '../store/slices/appSlice';
+import {
+  disconnected,
+  selectConnectedDevice,
+} from '../store/slices/bluetoothSlice';
 import { ReadingScreenProps } from '../navigation/AppNavigator';
 import { ExcelExportService } from '../services/export/ExcelExportService';
 import { SubmissionSuccessDialog } from '../components/SubmissionSuccessDialog';
@@ -70,6 +74,65 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     dispatch(initializeReading());
   }, [isConnected, dispatch]);
 
+  // Handle close button (back button) - disconnect device and clear storage
+  const handleCloseButton = async () => {
+    Alert.alert(
+      'Close Reading Session',
+      'Are you sure you want to close this session? The device will be disconnected and all data will be cleared.',
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+        },
+        {
+          text: 'Close',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              // Closing reading session and disconnecting device
+              
+              // Stop any ongoing capture
+              if (isCapturing) {
+                bluetoothService.stopCaptureInternal();
+              }
+              
+              // Disconnect from device
+              await bluetoothService.disconnect();
+              
+              // Clear device from Redux store
+              dispatch(disconnected());
+              
+              // Clear all user data and readings
+              dispatch(clearAllUserData());
+              dispatch(resetAllReadings());
+              
+              // Device disconnected and all data cleared
+              
+              // Navigate back to home screen
+              navigation.navigate('Home');
+            } catch (error) {
+              // Error during close operation
+              Alert.alert('Error', 'Failed to close session properly');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Set up close button handler when component mounts
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', (e) => {
+      // Prevent default behavior of leaving the screen
+      e.preventDefault();
+
+      // Show confirmation dialog
+      handleCloseButton();
+    });
+
+    return unsubscribe;
+  }, [navigation, isCapturing]);
+
   // 🎯 CORE: Start Capture
   const handleStartCapture = async () => {
     if (!isConnected) {
@@ -98,18 +161,20 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   };
 
   // 🎯 CORE: Stop Capture
-  const handleStopCapture = () => {
-    console.log('🛑 Stop capture button pressed');
-    console.log('🛑 Current isCapturing state:', isCapturing);
-    console.log('🛑 Current isLoading state:', isLoading);
+  const handleStopCapture = async () => {
+    // Prevent multiple calls
+    if (isLoading) {
+      return;
+    }
     
     try {
+      setIsLoading(true);
       bluetoothService.stopCaptureInternal();
       dispatch(stopCapture());
-      console.log('🛑 Stop capture completed successfully');
     } catch (error) {
-      console.error('🛑 Stop capture error:', error);
       Alert.alert('Error', `Failed to stop capture: ${error}`);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -507,12 +572,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
                 styles.stopButton,
                 (!isCapturing || isLoading) && styles.disabledButton,
               ]}
-              onPress={() => {
-                console.log('🛑 Stop button onPress triggered');
-                console.log('🛑 isCapturing:', isCapturing, 'isLoading:', isLoading);
-                console.log('🛑 Button disabled:', !isCapturing || isLoading);
-                handleStopCapture();
-              }}
+              onPress={handleStopCapture}
               disabled={!isCapturing || isLoading}
             >
               <Text style={styles.buttonText}>
@@ -629,6 +689,9 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
         {/* 📈 Progress Summary */}
         <View style={styles.summaryContainer}>
           <Text style={styles.sectionTitle}>Session Summary</Text>
+          
+          {/* Naadi Readings */}
+          <Text style={styles.summarySubtitle}>Naadi Readings (30 per position):</Text>
           <Text style={styles.summaryText}>
             VAT: {readingCounts.vat}/30 readings
           </Text>
@@ -639,12 +702,29 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
             KAPHA: {readingCounts.kaf}/30 readings
           </Text>
           <Text style={styles.totalText}>
-            Total:{' '}
+            Naadi Total:{' '}
             {Object.values(readingCounts).reduce(
               (sum, count) => sum + count,
               0,
             )}
             /90 readings
+          </Text>
+          
+          {/* PPG Readings */}
+          <Text style={styles.summarySubtitle}>PPG Readings (5,000 per position):</Text>
+          <Text style={styles.summaryText}>
+            VAT: {ppgReadings.vat.length.toLocaleString()}/5,000 readings
+          </Text>
+          <Text style={styles.summaryText}>
+            PITTA: {ppgReadings.pit.length.toLocaleString()}/5,000 readings
+          </Text>
+          <Text style={styles.summaryText}>
+            KAPHA: {ppgReadings.kaf.length.toLocaleString()}/5,000 readings
+          </Text>
+          <Text style={styles.totalText}>
+            PPG Total:{' '}
+            {(ppgReadings.vat.length + ppgReadings.pit.length + ppgReadings.kaf.length).toLocaleString()}
+            /15,000 readings
           </Text>
         </View>
       </ScrollView>
@@ -655,7 +735,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
           visible={showSuccessDialog}
           onClose={() => {
             // Reset all data and navigate back to home
-            console.log('🔄 Resetting all data after successful submission');
+            // Resetting all data after successful submission
             
             // Clear user data
             dispatch(clearAllUserData());
@@ -673,7 +753,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
             // Navigate back to home screen
             navigation.navigate('Home');
             
-            console.log('✅ All data reset and navigated to home screen');
+            // All data reset and navigated to home screen
           }}
           user={user}
           summary={submissionSummary.summary}
@@ -905,6 +985,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     marginBottom: 4,
+  },
+  summarySubtitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginTop: 12,
+    marginBottom: 8,
   },
   submitButton: {
     backgroundColor: '#8BC34A',
