@@ -1,5 +1,10 @@
 // src/types/globals.d.ts
 
+declare module 'react-native-base64' {
+  export function encode(data: string): string;
+  export function decode(data: string): string;
+}
+
 declare global {
   // React Native built-in base64 functions
   function btoa(data: string): string;
@@ -11,6 +16,7 @@ declare global {
   }
 
   class TextDecoder {
+    constructor(encoding?: string);
     decode(input: Uint8Array): string;
   }
 }

@@ -11,7 +11,8 @@ export interface NaadiReading {
 
 export interface PpgReading {
   position: Position; // vat, pit, kaf  
-  values: number[];
+  red: number; // Red LED value
+  ir: number; // IR LED value
   timestamp: number;
 }
 

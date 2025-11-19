@@ -6,37 +6,40 @@ import {
   Characteristic,
   Subscription,
 } from 'react-native-ble-plx';
-import { Platform, Alert } from 'react-native';
-import { PERMISSIONS, request, RESULTS } from 'react-native-permissions';
 import {
   BleDevice,
   BluetoothCommand,
   BLUETOOTH_UUIDS,
 } from '../../types/Bluetooth';
-import { NaadiReading, PpgReading, Position } from '../../types/Readings';
+import { PpgReading, Position } from '../../types/Readings';
 import { store } from '../../store';
 import {
-  addNaadiReading,
   addPpgReading,
   stopCapture,
   setCurrentPosition,
 } from '../../store/slices/readingSlice';
+import {
+  disconnected,
+  clearDiscoveredDevices,
+} from '../../store/slices/bluetoothSlice';
+import {
+  requestBluetoothPermissions,
+  checkBluetoothState as checkBluetoothStateHelper,
+  convertToBase64,
+} from '../../utils/helper';
 
 export class BluetoothService {
   private static instance: BluetoothService;
   private bleManager: BleManager;
   private connectedDevice: Device | null = null;
-  private commandCharacteristic: Characteristic | null = null;
-  private dataCharacteristic: Characteristic | null = null;
-  private ppgCharacteristic: Characteristic | null = null;
-  private dataSubscription: Subscription | null = null;
-  private ppgSubscription: Subscription | null = null;
+  private dataCharacteristic: Characteristic | null = null; // Single characteristic for commands and PPG data
+  private dataSubscription: Subscription | null = null; // Single subscription for PPG data
+  private disconnectionSubscription: Subscription | null = null; // Listener for device disconnection
 
   // 🎯 CORE STATE: Position and capture management (matching Flutter)
   private currentPosition: Position = 'vat';
   private isCapturing: boolean = false;
-  private readingCounts = { vat: 0, pit: 0, kaf: 0 };
-  private readonly TARGET_READINGS_PER_POSITION = 30; // Naadi readings per position
+  // Note: Naadi readings removed - only PPG readings are captured now
   
   // 🎯 PPG BATCHING: Performance optimization for high-frequency data
   private ppgBatch: PpgReading[] = [];
@@ -56,64 +59,14 @@ export class BluetoothService {
     return BluetoothService.instance;
   }
 
-  // Permission handling
+  // Permission handling - delegates to helper utility
   async requestPermissions(): Promise<boolean> {
-    try {
-      if (Platform.OS === 'android') {
-        const permissions = [
-          PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
-          PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
-          PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
-        ];
-
-        const results = await Promise.all(
-          permissions.map(permission => request(permission)),
-        );
-        const allGranted = results.every(result => result === RESULTS.GRANTED);
-
-        if (!allGranted) {
-          Alert.alert(
-            'Permissions Required',
-            'Bluetooth and location permissions are required to scan for devices.',
-          );
-          return false;
-        }
-      } else {
-        const bluetoothPermission = await request(PERMISSIONS.IOS.BLUETOOTH);
-        if (bluetoothPermission !== RESULTS.GRANTED) {
-          Alert.alert(
-            'Bluetooth Permission Required',
-            'Bluetooth permission is required to connect to VPKx devices.',
-          );
-          return false;
-        }
-      }
-
-      return true;
-    } catch (error) {
-      console.error('Permission request error:', error);
-      return false;
-    }
+    return requestBluetoothPermissions();
   }
 
+  // Bluetooth state check - delegates to helper utility
   async checkBluetoothState(): Promise<boolean> {
-    try {
-      const state = await this.bleManager.state();
-      console.log('Bluetooth state:', state);
-
-      if (state !== 'PoweredOn') {
-        Alert.alert(
-          'Bluetooth Required',
-          'Please enable Bluetooth to scan for VPKx devices.',
-        );
-        return false;
-      }
-
-      return true;
-    } catch (error) {
-      console.error('Bluetooth state check error:', error);
-      return false;
-    }
+    return checkBluetoothStateHelper(this.bleManager);
   }
 
   // Device scanning
@@ -186,10 +139,36 @@ export class BluetoothService {
       this.connectedDevice = device;
       console.log('✅ Connected to device:', device.name);
 
+      // 🎯 SETUP DISCONNECTION LISTENER - Handle unexpected disconnections
+      this.setupDisconnectionListener(device);
+
       await this.setupCharacteristics(device);
 
-      // 🎯 IMPORTANT: Send reset command on connection (matching Flutter)
-      await this.sendCommand(BluetoothCommand.RESET);
+      console.log('✅ Characteristics setup complete');
+      console.log('👂 Listening for incoming data from device (no initialization command sent)...');
+
+      // 🎯 TEMPORARILY DISABLED: Commented out to observe incoming data without sending commands
+      // // 🎯 IMPORTANT: Send VAT command on connection to initialize device
+      // // Add small delay to ensure notifications are fully set up
+      // await new Promise<void>(resolve => setTimeout(() => resolve(), 200));
+      // 
+      // // Wrap in try-catch with detailed error handling to prevent crashes
+      // try {
+      //   console.log('📤 Attempting to send initialization command (VAT = 1)...');
+      //   await this.sendCommand(BluetoothCommand.VAT);
+      //   console.log('✅ Initialization command sent successfully');
+      // } catch (commandError) {
+      //   const errorMessage = commandError instanceof Error ? commandError.message : String(commandError);
+      //   const errorStack = commandError instanceof Error ? commandError.stack : 'No stack trace';
+      //   
+      //   console.error('❌ Failed to send initialization command');
+      //   console.error('Error message:', errorMessage);
+      //   console.error('Error stack:', errorStack);
+      //   console.error('Full error object:', JSON.stringify(commandError, Object.getOwnPropertyNames(commandError)));
+      //   
+      //   // Continue with connection even if command fails - don't crash the app
+      //   console.warn('⚠️ Continuing connection despite command failure');
+      // }
 
       const bleDevice: BleDevice = {
         id: device.id,
@@ -197,20 +176,142 @@ export class BluetoothService {
         rssi: 0,
       };
 
+      console.log('✅ Connection process complete, calling onSuccess');
       onSuccess(bleDevice);
     } catch (error) {
       console.error('❌ Connection error:', error);
-      this.connectedDevice = null;
+      // Clean up on connection failure
+      await this.handleDisconnection('Connection failed');
       onError(`Failed to connect: ${error}`);
+    }
+  }
+
+  // 🎯 NEW: Setup disconnection listener to detect unexpected disconnections
+  private setupDisconnectionListener(device: Device): void {
+    // Remove existing listener if any
+    if (this.disconnectionSubscription) {
+      this.disconnectionSubscription.remove();
+      this.disconnectionSubscription = null;
+    }
+
+    try {
+      // Monitor device connection state
+      this.disconnectionSubscription = device.onDisconnected((error, device) => {
+        console.warn('⚠️ Device disconnected unexpectedly');
+        if (error) {
+          console.error('❌ Disconnection error:', error);
+        }
+        console.log('📱 Disconnected device:', device?.id);
+        
+        // Handle disconnection gracefully
+        this.handleDisconnection(
+          error?.message || 'Device disconnected unexpectedly',
+        );
+      });
+
+      console.log('✅ Disconnection listener setup complete');
+    } catch (error) {
+      console.error('❌ Failed to setup disconnection listener:', error);
+      // Continue even if listener setup fails - we'll handle errors in operations
+    }
+  }
+
+  // 🎯 NEW: Handle disconnection gracefully (called for both expected and unexpected disconnections)
+  private async handleDisconnection(reason: string = 'Device disconnected'): Promise<void> {
+    try {
+      console.log('🔄 Handling disconnection:', reason);
+
+      // Stop capture if active
+      if (this.isCapturing) {
+        this.stopCaptureInternal();
+        store.dispatch(stopCapture());
+      }
+
+      // Clean up subscriptions
+      if (this.dataSubscription) {
+        try {
+          this.dataSubscription.remove();
+        } catch (e) {
+          console.warn('⚠️ Error removing data subscription:', e);
+        }
+        this.dataSubscription = null;
+      }
+
+      if (this.disconnectionSubscription) {
+        try {
+          this.disconnectionSubscription.remove();
+        } catch (e) {
+          console.warn('⚠️ Error removing disconnection subscription:', e);
+        }
+        this.disconnectionSubscription = null;
+      }
+
+      // Clean up device connection
+      if (this.connectedDevice) {
+        try {
+          // Check if device is still connected before canceling
+          const isConnected = await this.connectedDevice.isConnected();
+          if (isConnected) {
+            await this.connectedDevice.cancelConnection();
+          }
+        } catch (e) {
+          // Device might already be disconnected, ignore error
+          console.warn('⚠️ Error canceling connection (device may already be disconnected):', e);
+        }
+        this.connectedDevice = null;
+      }
+
+      // Clear characteristics
+      this.dataCharacteristic = null;
+
+      // Reset internal state
+      this.resetStateInternal();
+
+      // 🎯 CLEAR CACHE: Clear discovered devices from Redux state
+      // This ensures the device will appear in scan results next time
+      store.dispatch(clearDiscoveredDevices());
+
+      // Update Redux state
+      store.dispatch(disconnected());
+
+      // 🎯 CLEAR BLE MANAGER CACHE: Invalidate device cache so it can be scanned again
+      try {
+        // Cancel any pending connections to clear the device from BLE manager cache
+        if (this.bleManager) {
+          // Stop any ongoing scans
+          await this.bleManager.stopDeviceScan();
+          
+          // Note: react-native-ble-plx doesn't have explicit cache clearing,
+          // but canceling connection and stopping scan should allow device to be discovered again
+          console.log('✅ BLE manager cache cleared');
+        }
+      } catch (cacheError) {
+        console.warn('⚠️ Error clearing BLE cache:', cacheError);
+        // Non-critical - continue with disconnection
+      }
+
+      console.log('✅ Disconnection handled successfully');
+    } catch (error) {
+      console.error('❌ Error in handleDisconnection:', error);
+      // Still update Redux state even if cleanup fails
+      store.dispatch(disconnected());
     }
   }
 
   private async setupCharacteristics(device: Device): Promise<void> {
     try {
       console.log('🔧 Discovering services and characteristics...');
+      console.log('🔧 Looking for service UUID:', BLUETOOTH_UUIDS.SERVICE_UUID);
+      console.log('🔧 Looking for characteristic UUID:', BLUETOOTH_UUIDS.DATA_CHARACTERISTIC_UUID);
 
       await device.discoverAllServicesAndCharacteristics();
       const services = await device.services();
+      
+      console.log('🔧 Found services:', services.length);
+      services.forEach((service, index) => {
+        console.log(`  Service ${index + 1}: ${service.uuid}`);
+      });
+
       const targetService = services.find(
         service =>
           service.uuid.toLowerCase() ===
@@ -218,37 +319,56 @@ export class BluetoothService {
       );
 
       if (!targetService) {
+        console.error('❌ Target service not found!');
+        console.error('Expected UUID:', BLUETOOTH_UUIDS.SERVICE_UUID.toLowerCase());
         throw new Error('VPKx service not found');
       }
 
+      console.log('✅ Found target service:', targetService.uuid);
       const characteristics = await targetService.characteristics();
+      
+      console.log('🔧 Found characteristics:', characteristics.length);
+      characteristics.forEach((char, index) => {
+        console.log(`  Characteristic ${index + 1}: ${char.uuid}`);
+      });
 
+      // Find the single data characteristic (handles commands and PPG data)
+      this.dataCharacteristic = null; // Reset before searching
       for (const char of characteristics) {
         const uuid = char.uuid.toLowerCase();
+        console.log(`🔍 Checking characteristic: ${uuid} vs ${BLUETOOTH_UUIDS.DATA_CHARACTERISTIC_UUID.toLowerCase()}`);
 
-        if (uuid === BLUETOOTH_UUIDS.COMMAND_UUID.toLowerCase()) {
-          this.commandCharacteristic = char;
-          console.log('✅ Found command characteristic');
-        } else if (uuid === BLUETOOTH_UUIDS.DATA_UUID.toLowerCase()) {
+        if (uuid === BLUETOOTH_UUIDS.DATA_CHARACTERISTIC_UUID.toLowerCase()) {
           this.dataCharacteristic = char;
-          console.log('✅ Found data characteristic');
-        } else if (uuid === BLUETOOTH_UUIDS.PPG_UUID.toLowerCase()) {
-          this.ppgCharacteristic = char;
-          console.log('✅ Found PPG characteristic');
+          console.log('✅ Found data characteristic (commands and PPG data)');
+          console.log('Characteristic properties:', {
+            uuid: char.uuid,
+            isReadable: char.isReadable,
+            isWritableWithResponse: char.isWritableWithResponse,
+            isWritableWithoutResponse: char.isWritableWithoutResponse,
+            isNotifiable: char.isNotifiable,
+            isIndicatable: char.isIndicatable,
+          });
+          break;
         }
       }
 
-      if (!this.commandCharacteristic) {
-        throw new Error('Command characteristic not found');
+      if (!this.dataCharacteristic) {
+        console.error('❌ Data characteristic not found!');
+        console.error('Expected UUID:', BLUETOOTH_UUIDS.DATA_CHARACTERISTIC_UUID.toLowerCase());
+        console.error('Available characteristics:', characteristics.map(c => c.uuid));
+        throw new Error('Data characteristic not found');
       }
+      
+      console.log('✅ dataCharacteristic is now set:', !!this.dataCharacteristic);
 
-      // Setup data notifications
-      if (this.dataCharacteristic) {
+      // Setup data notifications for PPG readings
+      // Only setup if characteristic supports notifications
+      if (this.dataCharacteristic.isNotifiable || this.dataCharacteristic.isIndicatable) {
+        console.log('📡 Setting up data notifications...');
         await this.setupDataNotifications();
-      }
-
-      if (this.ppgCharacteristic) {
-        await this.setupPpgNotifications();
+      } else {
+        console.warn('⚠️ Characteristic does not support notifications - data reception may not work');
       }
 
       console.log('✅ Characteristics setup complete');
@@ -259,225 +379,208 @@ export class BluetoothService {
   }
 
   private async setupDataNotifications(): Promise<void> {
-    if (!this.dataCharacteristic) return;
+    if (!this.dataCharacteristic) {
+      console.error('❌ Cannot setup notifications: dataCharacteristic is null');
+      return;
+    }
+
+    // Check if device is still connected
+    if (!this.connectedDevice) {
+      console.error('❌ Cannot setup notifications: device not connected');
+      return;
+    }
 
     try {
+      // Verify device is still connected
+      const isConnected = await this.connectedDevice.isConnected();
+      if (!isConnected) {
+        console.warn('⚠️ Device disconnected before setting up notifications');
+        await this.handleDisconnection('Device disconnected during notification setup');
+        return;
+      }
+
+      console.log('🔔 Setting up data notifications...');
+      
+      // Single subscription handles PPG data
+      // The monitor() method automatically enables notifications
+      // Wrap callback in try-catch to prevent crashes
       this.dataSubscription = this.dataCharacteristic.monitor(
         (error, characteristic) => {
-          if (error) {
-            console.error('❌ Data notification error:', error);
-            return;
-          }
+          try {
+            if (error) {
+              console.error('❌ Data notification error:', error);
+              
+              // Check if error is due to disconnection
+              const errorMessage = error?.message || String(error);
+              if (
+                errorMessage.includes('disconnected') ||
+                errorMessage.includes('not connected') ||
+                errorMessage.includes('Device is disconnected')
+              ) {
+                console.warn('⚠️ Disconnection detected in notification callback');
+                this.handleDisconnection(errorMessage);
+              }
+              return;
+            }
 
-          if (characteristic?.value) {
-            this.handleNaadiData(characteristic.value);
-          }
-        },
-      );
+            // Check if device is still connected before processing data
+            if (!this.connectedDevice) {
+              console.warn('⚠️ Received data but device is null - ignoring');
+              return;
+            }
 
-      // Naadi data notifications enabled
-    } catch (error) {
-      console.error('❌ Setup data notifications error:', error);
-    }
-  }
-
-  private async setupPpgNotifications(): Promise<void> {
-    if (!this.ppgCharacteristic) return;
-
-    try {
-      this.ppgSubscription = this.ppgCharacteristic.monitor(
-        (error, characteristic) => {
-          if (error) {
-            console.error('❌ PPG notification error:', error);
-            return;
-          }
-
-          if (characteristic?.value) {
-            this.handlePpgData(characteristic.value);
+            if (characteristic?.value) {
+              // 🎯 LOG RAW DATA FROM DEVICE (before any processing)
+              console.log('📥 RAW DATA RECEIVED FROM DEVICE:');
+              console.log('  - Base64 value:', characteristic.value);
+              console.log('  - Base64 length:', characteristic.value.length);
+              console.log('  - Timestamp:', new Date().toISOString());
+              
+              // Process data - will determine if it's Naadi or PPG
+              // Use arrow function to preserve 'this' context
+              this.handleUnifiedData(characteristic.value);
+            } else {
+              console.warn('⚠️ Received notification but characteristic.value is null/undefined');
+            }
+          } catch (callbackError) {
+            console.error('❌ Error in notification callback:', callbackError);
+            // Don't crash the app - just log the error
+            // If it's a disconnection error, handle it
+            const errorMessage = callbackError instanceof Error ? callbackError.message : String(callbackError);
+            if (errorMessage.includes('disconnected') || errorMessage.includes('not connected')) {
+              this.handleDisconnection(errorMessage);
+            }
           }
         },
       );
 
       console.log('✅ PPG data notifications enabled');
     } catch (error) {
-      console.error('❌ Setup PPG notifications error:', error);
+      console.error('❌ Setup data notifications error:', error);
+      console.error('Error details:', JSON.stringify(error, Object.getOwnPropertyNames(error)));
+      
+      // Check if error is due to disconnection
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (errorMessage.includes('disconnected') || errorMessage.includes('not connected')) {
+        await this.handleDisconnection(errorMessage);
+      }
+      
+      // Don't throw - allow connection to continue even if notifications fail
+      // The app can still send commands, just won't receive data
     }
   }
 
-  // 🎯 CORE: Naadi Data Processing (matching Flutter multi-format parsing)
-  private handleNaadiData(base64Data: string): void {
-    if (!this.isCapturing) {
-      return; // Only process when capturing
-    }
-
+  // 🎯 NEW: Unified data handler that processes PPG data only
+  // Device sends: red0,ir0,red1,ir1,red2,ir2
+  // VAT position: red0, ir0
+  // PIT position: red1, ir1
+  // KAF position: red2, ir2
+  private handleUnifiedData(base64Data: string): void {
     try {
-      const decoded = atob(base64Data);
-      this.processNaadiDataFromDecoded(decoded);
-    } catch (error) {
-      // No logging for maximum performance
-    }
-  }
-
-  // 🎯 CORE: Process Naadi data from already decoded string (performance optimization)
-  private processNaadiDataFromDecoded(decoded: string): void {
-    try {
-      let parsedData: number[] | null = null;
-
-      // Method 1: Check for NAADI: prefix
-      if (decoded.startsWith('NAADI:')) {
-        const jsonStr = decoded.substring(6);
-        try {
-          const parsed = JSON.parse(jsonStr);
-          if (Array.isArray(parsed) && parsed.length >= 4) {
-            parsedData = parsed.map(v => Number(v));
-          }
-        } catch (e) {
-          // No logging for maximum performance
-        }
-      }
-
-      // Method 2: Direct JSON array [vat,pit,kaf,pressure]
-      if (!parsedData && decoded.startsWith('[') && decoded.endsWith(']')) {
-        try {
-          const parsed = JSON.parse(decoded);
-          if (Array.isArray(parsed) && parsed.length >= 4) {
-            parsedData = parsed.map(v => Number(v));
-          }
-        } catch (e) {
-          // No logging for maximum performance
-        }
-      }
-
-      // Method 3: Comma-separated values
-      if (!parsedData && decoded.includes(',')) {
-        const parts = decoded.split(',').map(s => parseFloat(s.trim()));
-        if (parts.length >= 4 && parts.every(v => !isNaN(v))) {
-          parsedData = parts;
-        }
-      }
-
-      // Method 4: Space-separated values
-      if (!parsedData && decoded.includes(' ')) {
-        const parts = decoded
-          .split(' ')
-          .filter(s => s)
-          .map(s => parseFloat(s.trim()));
-        if (parts.length >= 4 && parts.every(v => !isNaN(v))) {
-          parsedData = parts;
-        }
-      }
-
-      if (parsedData && parsedData.length >= 4) {
-        this.processNaadiReading(parsedData);
-      }
-    } catch (error) {
-      // No logging for maximum performance
-    }
-  }
-
-  // 🎯 CORE: Process Naadi Reading (matching Flutter _processNaadiReading)
-  private processNaadiReading(values: number[]): void {
-    if (values.length < 4) return;
-
-    const [vat, pit, kaf, pressure] = values;
-
-    // Create reading for CURRENT position only (matching Flutter logic)
-    let metricName: Position;
-    let amount: number;
-
-    switch (this.currentPosition) {
-      case 'vat':
-        metricName = 'vat';
-        amount = vat;
-        break;
-      case 'pit':
-        metricName = 'pit';
-        amount = pit;
-        break;
-      case 'kaf':
-        metricName = 'kaf';
-        amount = kaf;
-        break;
-      default:
-        return; // Unknown position, skip processing
-    }
-
-    const reading: NaadiReading = {
-      metricName,
-      amount,
-      timestamp: Date.now(),
-      pressure,
-    };
-
-    // Dispatch to Redux store
-    store.dispatch(addNaadiReading(reading));
-
-    // Update local count
-    this.readingCounts[this.currentPosition]++;
-
-    // 🎯 AUTO-STOP: Stop capture at 30 readings (matching Flutter)
-    if (
-      this.readingCounts[this.currentPosition] >=
-      this.TARGET_READINGS_PER_POSITION
-    ) {
-      this.stopCaptureInternal();
-      store.dispatch(stopCapture());
-      // No logging for maximum performance
-    }
-  }
-
-  // 🎯 CORE: PPG Data Processing (high-frequency with batching)
-  private handlePpgData(base64Data: string): void {
-    if (!this.isCapturing) {
-      return; // Only process when capturing
-    }
-
-    try {
-      const decoded = atob(base64Data);
-
-      // Check if this might be Naadi data first
-      if (
-        decoded.startsWith('NAADI:') ||
-        (decoded.includes(',') && decoded.split(',').length >= 4)
-      ) {
-        // Process as Naadi data directly (avoid double decoding)
-        this.processNaadiDataFromDecoded(decoded);
+      // 🎯 LOG DECODED DATA (before processing)
+      console.log('📥 DECODED DATA (before processing):');
+      console.log('  - Base64 input:', base64Data);
+      
+      if (!base64Data || typeof base64Data !== 'string') {
+        console.warn('⚠️ Invalid base64Data received:', typeof base64Data);
         return;
       }
 
-      // Process as PPG data
-      let ppgValue: number | null = null;
+      const decoded = atob(base64Data);
+      console.log('  - Decoded string:', decoded);
+      console.log('  - Decoded length:', decoded.length);
+      console.log('  - Decoded type:', typeof decoded);
+      
+      // Log first 100 characters if string is long
+      if (decoded.length > 100) {
+        console.log('  - First 100 chars:', decoded.substring(0, 100));
+      }
 
-      // Try direct parsing
-      ppgValue = parseFloat(decoded);
+      if (!this.isCapturing) {
+        console.log('⏸️ Data received but not capturing - ignoring');
+        return; // Only process when capturing
+      }
 
-      if (ppgValue !== null && !isNaN(ppgValue) && isFinite(ppgValue)) {
-        const ppgReading: PpgReading = {
-          position: this.currentPosition,
-          values: [ppgValue], // Single value per reading
-          timestamp: Date.now(),
-        };
+      // Process as PPG data (format: red0,ir0,red1,ir1,red2,ir2)
+      console.log('✅ Processing as PPG data');
+      this.handlePpgData(decoded);
+    } catch (error) {
+      // Log errors in data processing to help debug
+      console.error('❌ Error in handleUnifiedData:', error);
+    }
+  }
 
-        // Add to batch instead of dispatching immediately
-        this.ppgBatch.push(ppgReading);
-        
-        // Update PPG count for current position
-        this.ppgReadingCounts[this.currentPosition]++;
-        
-        // Process batch when it reaches the batch size
-        if (this.ppgBatch.length >= this.PPG_BATCH_SIZE) {
-          this.flushPpgBatch();
-        }
-        
-        // 🎯 AUTO-STOP: Stop capture when PPG target is reached (if Naadi also complete)
-        if (this.ppgReadingCounts[this.currentPosition] >= this.PPG_TARGET_PER_POSITION &&
-            this.readingCounts[this.currentPosition] >= this.TARGET_READINGS_PER_POSITION) {
-          this.stopCaptureInternal();
-          store.dispatch(stopCapture());
-        }
+  // Note: Naadi data processing removed - only PPG readings are captured now
+
+  // 🎯 CORE: PPG Data Processing (high-frequency with batching)
+  // Device sends: red0,ir0,red1,ir1,red2,ir2
+  // VAT position: red0, ir0
+  // PIT position: red1, ir1
+  // KAF position: red2, ir2
+  private handlePpgData(decoded: string): void {
+    if (!this.isCapturing) {
+      return; // Only process when capturing
+    }
+
+    try {
+      // Parse the comma-separated values: red0,ir0,red1,ir1,red2,ir2
+      const values = decoded.split(',').map(v => parseFloat(v.trim()));
+      
+      if (values.length !== 6 || values.some(v => isNaN(v) || !isFinite(v))) {
+        console.warn('⚠️ Invalid PPG data format. Expected 6 values (red0,ir0,red1,ir1,red2,ir2), got:', decoded);
+        return;
+      }
+
+      const [red0, ir0, red1, ir1, red2, ir2] = values;
+
+      // Map values to positions based on current position
+      // Only save the reading for the current position
+      let red: number;
+      let ir: number;
+
+      switch (this.currentPosition) {
+        case 'vat':
+          red = red0;
+          ir = ir0;
+          break;
+        case 'pit':
+          red = red1;
+          ir = ir1;
+          break;
+        case 'kaf':
+          red = red2;
+          ir = ir2;
+          break;
+        default:
+          console.warn('⚠️ Unknown position:', this.currentPosition);
+          return;
+      }
+
+      const ppgReading: PpgReading = {
+        position: this.currentPosition,
+        red: red,
+        ir: ir,
+        timestamp: Date.now(),
+      };
+
+      // Add to batch instead of dispatching immediately
+      this.ppgBatch.push(ppgReading);
+      
+      // Update PPG count for current position
+      this.ppgReadingCounts[this.currentPosition]++;
+      
+      // Process batch when it reaches the batch size
+      if (this.ppgBatch.length >= this.PPG_BATCH_SIZE) {
+        this.flushPpgBatch();
+      }
+      
+      // 🎯 AUTO-STOP: Stop capture when PPG target is reached
+      if (this.ppgReadingCounts[this.currentPosition] >= this.PPG_TARGET_PER_POSITION) {
+        this.stopCaptureInternal();
+        store.dispatch(stopCapture());
       }
     } catch (error) {
-      // No logging for maximum performance
+      console.error('❌ Error processing PPG data:', error);
     }
   }
 
@@ -514,60 +617,265 @@ export class BluetoothService {
     }
   }
 
-  // 🎯 CORE: Command handling (matching Flutter)
+  // 🎯 GENERIC: Send any data type to device (string, number, character, Uint8Array, etc.)
+  async sendData(
+    data: string | number | Uint8Array | ArrayBuffer,
+    useResponse: boolean = true,
+  ): Promise<void> {
+    // 🎯 CHECK: Verify device is still connected before sending
+    if (!this.connectedDevice) {
+      console.error('❌ Cannot send data: No device connected');
+      await this.handleDisconnection('Device not connected');
+      throw new Error('Not connected to device');
+    }
+
+    // Check if device is actually connected
+    try {
+      const isConnected = await this.connectedDevice.isConnected();
+      if (!isConnected) {
+        console.warn('⚠️ Device connection lost - handling disconnection');
+        await this.handleDisconnection('Device connection lost');
+        throw new Error('Device disconnected');
+      }
+    } catch (checkError) {
+      console.error('❌ Error checking connection status:', checkError);
+      await this.handleDisconnection('Connection check failed');
+      throw new Error('Device connection check failed');
+    }
+
+    // 🎯 SAFEGUARD: Re-fetch characteristic if null but device is still connected
+    if (!this.dataCharacteristic) {
+      if (this.connectedDevice) {
+        console.warn('⚠️ dataCharacteristic is null but device is connected - attempting to re-fetch...');
+        try {
+          await this.setupCharacteristics(this.connectedDevice);
+          if (!this.dataCharacteristic) {
+            console.error('❌ Failed to re-fetch characteristic');
+            await this.handleDisconnection('Characteristic not found');
+            throw new Error('Characteristic not found - device may not be properly connected');
+          }
+          console.log('✅ Successfully re-fetched characteristic');
+        } catch (refetchError) {
+          console.error('❌ Error re-fetching characteristic:', refetchError);
+          await this.handleDisconnection('Failed to re-fetch characteristic');
+          throw new Error(`Not connected to device: ${refetchError instanceof Error ? refetchError.message : String(refetchError)}`);
+        }
+      } else {
+        console.error('❌ Cannot send data: dataCharacteristic is null and device is not connected');
+        await this.handleDisconnection('Device not connected');
+        throw new Error('Not connected to device');
+      }
+    }
+
+    try {
+      console.log("userResponse", useResponse);
+      console.log("data", data);
+      
+      
+      console.log('📤 Preparing to send data:', { data, type: typeof data, useResponse });
+      console.log('📤 Using characteristic:', this.dataCharacteristic?.uuid);
+      
+      // Convert data to base64 string
+      const base64Data = convertToBase64(data);
+      console.log('📤 Converted to base64, length:', base64Data.length);
+
+      // Use the same characteristic for writing (it has WRITE property)
+      if (useResponse) {
+        console.log('📤 Writing with response...');
+        console.log("base64Data", base64Data);
+        
+        await this.dataCharacteristic.writeWithResponse(base64Data);
+        console.log('✅ Write with response successful');
+      } else {
+        console.log('📤 Writing without response...');
+        await this.dataCharacteristic.writeWithoutResponse(base64Data);
+        console.log('✅ Write without response successful');
+      }
+    } catch (error) {
+      console.error('❌ Failed to send data:', error);
+      console.error('Error details:', error instanceof Error ? error.message : String(error));
+      console.error('Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('Current connection state:', {
+        hasDevice: !!this.connectedDevice,
+        hasCharacteristic: !!this.dataCharacteristic,
+        deviceId: this.connectedDevice?.id,
+      });
+
+      // Check if error is due to disconnection
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (
+        errorMessage.includes('disconnected') ||
+        errorMessage.includes('not connected') ||
+        errorMessage.includes('Device is disconnected') ||
+        errorMessage.includes('Connection lost')
+      ) {
+        console.warn('⚠️ Disconnection detected during send - handling gracefully');
+        await this.handleDisconnection(errorMessage);
+      }
+
+      throw new Error(`Failed to send data: ${errorMessage}`);
+    }
+  }
+
+
+  // 🎯 CORE: Command handling for 3-sensor interference device
+  // Sends character commands: 'a' (VAT), 'b' (PIT), 'c' (KAF), 'd' (ALL_THREE), 'e' (OFF - blocked)
+  // Also supports: 'w' (NEXT), 'p' (PREVIOUS), 'r' (RESET)
   async sendCommand(command: BluetoothCommand): Promise<void> {
-    if (!this.commandCharacteristic) {
+    // Check if device is connected before sending command
+    if (!this.connectedDevice) {
+      console.error('❌ Cannot send command: No device connected');
+      await this.handleDisconnection('Device not connected');
       throw new Error('Not connected to device');
     }
 
     try {
-      const commandData = btoa(command);
-      await this.commandCharacteristic.writeWithResponse(commandData);
-      // No logging for maximum performance
+      // 🎯 LOG CONNECTED DEVICE STATE BEFORE SENDING COMMAND
+      console.log('📱 CONNECTED DEVICE STATE:');
+      console.log('  - Has connected device:', !!this.connectedDevice);
+      if (this.connectedDevice) {
+        console.log('  - Device ID:', this.connectedDevice.id);
+        console.log('  - Device Name:', this.connectedDevice.name);
+        console.log('  - Device RSSI:', this.connectedDevice.rssi);
+        console.log('  - Device IsConnected:', this.connectedDevice.isConnected);
+      } else {
+        console.log('  - ⚠️ No device connected!');
+      }
+      console.log('  - Has data characteristic:', !!this.dataCharacteristic);
+      if (this.dataCharacteristic) {
+        console.log('  - Characteristic UUID:', this.dataCharacteristic.uuid);
+      } else {
+        console.log('  - ⚠️ No characteristic available!');
+      }
+      
+      console.log('📤 sendCommand called with:', command, typeof command);
+      
+      // Prevent sending OFF command (device shutdown)
+      if (command === BluetoothCommand.OFF) {
+        console.warn('⚠️ OFF command blocked - not allowed to switch off device');
+        throw new Error('OFF command is not allowed');
+      }
+
+      // Validate command is a valid character
+      const validCommands = [
+        BluetoothCommand.VAT,
+        BluetoothCommand.PIT,
+        BluetoothCommand.KAF,
+        BluetoothCommand.ALL_THREE,
+        BluetoothCommand.NEXT,
+        BluetoothCommand.PREVIOUS,
+        BluetoothCommand.RESET,
+      ];
+      if (!validCommands.includes(command)) {
+        throw new Error(`Invalid command: ${command}`);
+      }
+
+      // Send the character command directly as string
+      // Device expects character: 'a', 'b', 'c', 'd', 'w', 'p', 'r'
+      const commandString = String(command);
+      console.log('📤 Sending command as character string:', commandString);
+      console.log('📤 Command type:', typeof commandString);
+
+      // Send the character string directly (will be base64 encoded)
+      await this.sendData(commandString, true);
+      console.log('✅ Command sent successfully as character:', commandString);
 
       // Handle command effects
       this.handleCommandSent(command);
     } catch (error) {
-      // No logging for maximum performance
-      throw new Error(`Failed to send command: ${error}`);
+      console.error('❌ Error in sendCommand:', error);
+      console.error('Command that failed:', command);
+
+      // Check if error is due to disconnection
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (
+        errorMessage.includes('disconnected') ||
+        errorMessage.includes('not connected') ||
+        errorMessage.includes('Device is disconnected') ||
+        errorMessage.includes('Connection lost')
+      ) {
+        console.warn('⚠️ Disconnection detected during command send - handling gracefully');
+        await this.handleDisconnection(errorMessage);
+      }
+
+      throw error;
     }
   }
 
   private handleCommandSent(command: BluetoothCommand): void {
     switch (command) {
-      case BluetoothCommand.START:
-        this.startCaptureInternal();
+      case BluetoothCommand.VAT:
+        // VAT sensor activated - start capture if not already capturing
+        if (!this.isCapturing) {
+          this.startCaptureInternal();
+        }
         break;
-      case BluetoothCommand.RESET:
-        this.resetStateInternal();
+      case BluetoothCommand.PIT:
+        // PIT sensor activated - start capture if not already capturing
+        if (!this.isCapturing) {
+          this.startCaptureInternal();
+        }
+        break;
+      case BluetoothCommand.KAF:
+        // KAF sensor activated - start capture if not already capturing
+        if (!this.isCapturing) {
+          this.startCaptureInternal();
+        }
+        break;
+      case BluetoothCommand.ALL_THREE:
+        // All three sensors activated - start capture if not already capturing
+        if (!this.isCapturing) {
+          this.startCaptureInternal();
+        }
         break;
       case BluetoothCommand.NEXT:
-      case BluetoothCommand.PREVIOUS:
-        // Position changes handled by UI
+        // Next position - handled by UI, no internal state change needed
+        console.log('📍 NEXT command sent - position change handled by UI');
         break;
-      case BluetoothCommand.INTENSITY_4f:
-      case BluetoothCommand.INTENSITY_3f:
-      case BluetoothCommand.INTENSITY_2f:
-        // Intensity changes - no internal state changes needed
-        // No logging for maximum performance
+      case BluetoothCommand.PREVIOUS:
+        // Previous position - handled by UI, no internal state change needed
+        console.log('📍 PREVIOUS command sent - position change handled by UI');
+        break;
+      case BluetoothCommand.RESET:
+        // Reset command - reset internal state
+        this.resetStateInternal();
+        console.log('🔄 RESET command sent - internal state reset');
+        break;
+      case BluetoothCommand.OFF:
+        // OFF command should never reach here (blocked in sendCommand)
+        console.warn('⚠️ OFF command handler called - this should not happen');
         break;
     }
   }
 
-  // 🎯 CORE: Capture Control
+  // 🎯 CORE: Capture Control - sends sensor command based on current position
   public async startCapture(): Promise<void> {
-    if (
-      this.readingCounts[this.currentPosition] >=
-      this.TARGET_READINGS_PER_POSITION
-    ) {
+    // Check if PPG target already reached for current position
+    if (this.ppgReadingCounts[this.currentPosition] >= this.PPG_TARGET_PER_POSITION) {
       throw new Error(
         `${this.currentPosition.toUpperCase()} already has ${
-          this.TARGET_READINGS_PER_POSITION
-        } readings. Reset position to retake.`,
+          this.PPG_TARGET_PER_POSITION
+        } PPG readings. Reset position to retake.`,
       );
     }
 
-    await this.sendCommand(BluetoothCommand.START);
+    // Send the appropriate sensor command based on current position
+    let command: BluetoothCommand;
+    switch (this.currentPosition) {
+      case 'vat':
+        command = BluetoothCommand.VAT; // Sends "a" (base64: YQ==)
+        break;
+      case 'pit':
+        command = BluetoothCommand.PIT; // Sends "b" (base64: Yg==)
+        break;
+      case 'kaf':
+        command = BluetoothCommand.KAF; // Sends "c" (base64: Yw==)
+        break;
+      default:
+        throw new Error(`Unknown position: ${this.currentPosition}`);
+    }
+
+    await this.sendCommand(command);
   }
 
   private startCaptureInternal(): void {
@@ -595,7 +903,7 @@ export class BluetoothService {
   }
 
   public getCurrentPositionReadingCount(): number {
-    return this.readingCounts[this.currentPosition];
+    return this.ppgReadingCounts[this.currentPosition];
   }
 
   // 🎯 NEW: Sync position with Redux store
@@ -606,28 +914,32 @@ export class BluetoothService {
     );
   }
 
-  // 🎯 CORE: Reset Operations
+  // 🎯 CORE: Reset Operations - resets to VAT position
   public async resetDevice(): Promise<void> {
+    // Stop capture first
+    this.stopCaptureInternal();
+    
+    // Send RESET command to device
     await this.sendCommand(BluetoothCommand.RESET);
+    
+    // Reset internal state (handleCommandSent will also call this, but safe to call twice)
+    this.resetStateInternal();
   }
 
   private resetStateInternal(): void {
     this.isCapturing = false;
     this.currentPosition = 'vat';
-    this.readingCounts = { vat: 0, pit: 0, kaf: 0 };
     this.ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 }; // Reset PPG counts
     this.flushPpgBatch(); // Flush any remaining PPG data
     this.stopPpgBatchTimer(); // Stop PPG batching timer
   }
 
   public resetPositionReadingCount(position: Position): void {
-    this.readingCounts[position] = 0;
-    this.ppgReadingCounts[position] = 0; // Also reset PPG count for position
+    this.ppgReadingCounts[position] = 0; // Reset PPG count for position
   }
 
   public resetAllReadingCounts(): void {
-    this.readingCounts = { vat: 0, pit: 0, kaf: 0 } as Record<Position, number>;
-    this.ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 } as Record<Position, number>; // Also reset PPG counts
+    this.ppgReadingCounts = { vat: 0, pit: 0, kaf: 0 } as Record<Position, number>; // Reset PPG counts
   }
 
   // Status methods
@@ -643,27 +955,10 @@ export class BluetoothService {
     return this.isCapturing;
   }
 
-  // Disconnect and cleanup
+  // Disconnect and cleanup (manual disconnect)
   async disconnect(): Promise<void> {
-    try {
-      this.dataSubscription?.remove();
-      this.ppgSubscription?.remove();
-
-      if (this.connectedDevice) {
-        await this.connectedDevice.cancelConnection();
-        this.connectedDevice = null;
-      }
-
-      this.commandCharacteristic = null;
-      this.dataCharacteristic = null;
-      this.ppgCharacteristic = null;
-      this.dataSubscription = null;
-      this.ppgSubscription = null;
-
-      this.resetStateInternal();
-    } catch (error) {
-      console.error('❌ Disconnect error:', error);
-    }
+    console.log('🔌 Manual disconnect requested');
+    await this.handleDisconnection('User disconnected');
   }
 
   destroy(): void {

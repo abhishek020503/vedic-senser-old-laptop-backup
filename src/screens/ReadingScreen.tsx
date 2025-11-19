@@ -17,11 +17,11 @@ import { Position } from '../types/Readings';
 import {
   startCapture,
   stopCapture,
-  moveToNextPosition,
-  moveToPreviousPosition,
   resetAllReadings,
   resetCurrentPosition,
   initializeReading,
+  moveToNextPosition,
+  moveToPreviousPosition,
 } from '../store/slices/readingSlice';
 import { clearAllUserData } from '../store/slices/appSlice';
 import {
@@ -59,20 +59,35 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   const [isSubmitting, setIsSubmitting] = useState(false); // Added submission state
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [submissionSummary, setSubmissionSummary] = useState<any>(null);
-  const [currentIntensity, setCurrentIntensity] = useState<'High' | 'Medium' | 'Low'>('Medium');
 
   useEffect(() => {
     if (!isConnected) {
       Alert.alert(
         'Device Disconnected',
-        'Please reconnect to your VPKx device.',
+        'The device has been disconnected. Please reconnect to continue.',
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              // Navigate back to device scan screen
+              navigation.navigate('DeviceScan');
+            },
+          },
+        ],
       );
       return;
     }
 
     // Initialize reading session
     dispatch(initializeReading());
-  }, [isConnected, dispatch]);
+  }, [isConnected, dispatch, navigation]);
+
+  // Sync BluetoothService position with Redux state
+  useEffect(() => {
+    if (isConnected && currentPosition) {
+      bluetoothService.syncPositionWithStore(currentPosition);
+    }
+  }, [currentPosition, isConnected]);
 
   // Handle close button (back button) - disconnect device and clear storage
   const handleCloseButton = async () => {
@@ -178,62 +193,8 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
   };
 
-  // 🎯 CORE: Intensity Control
-  const handleIntensityChange = async (intensityCommand: BluetoothCommand) => {
-    if (!isConnected) {
-      Alert.alert('Error', 'Device not connected');
-      return;
-    }
-
-    try {
-      setIsLoading(true);
-      await bluetoothService.sendCommand(intensityCommand);
-      
-      // Update current intensity display
-      switch (intensityCommand) {
-        case BluetoothCommand.INTENSITY_4f:
-          setCurrentIntensity('High');
-          break;
-        case BluetoothCommand.INTENSITY_3f:
-          setCurrentIntensity('Medium');
-          break;
-        case BluetoothCommand.INTENSITY_2f:
-          setCurrentIntensity('Low');
-          break;
-      }
-      
-      console.log('📤 Intensity changed to:', intensityCommand, 'Display:', currentIntensity);
-    } catch (error) {
-      Alert.alert('Error', `Failed to change intensity: ${error}`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // 🎯 CORE: Position Navigation
-  const handleNextPosition = async () => {
-    if (isCapturing) {
-      Alert.alert('Error', 'Stop capture before changing position');
-      return;
-    }
-
-    const positions: Position[] = ['vat', 'pit', 'kaf'];
-    const currentIndex = positions.indexOf(currentPosition);
-
-    if (currentIndex < positions.length - 1) {
-      try {
-        setIsLoading(true);
-        await bluetoothService.sendCommand(BluetoothCommand.NEXT);
-        const newPosition = positions[currentIndex + 1];
-        bluetoothService.setCurrentPosition(newPosition);
-        dispatch(moveToNextPosition());
-      } catch (error) {
-        Alert.alert('Error', `Failed to move to next position: ${error}`);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-  };
+  // 🎯 NOTE: Intensity controls removed - new 3-sensor device doesn't support intensity
+  // The device uses numeric commands (1, 2, 3, 4) for sensor selection instead
 
   const handleExportData = async () => {
     if (!user) {
@@ -259,27 +220,56 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
   };
 
-  const handlePreviousPosition = async () => {
+  // 🎯 CORE: Position Navigation
+  const handleNextPosition = async () => {
+    if (!isConnected) {
+      Alert.alert('Error', 'Device not connected');
+      return;
+    }
+
     if (isCapturing) {
       Alert.alert('Error', 'Stop capture before changing position');
       return;
     }
 
-    const positions: Position[] = ['vat', 'pit', 'kaf'];
-    const currentIndex = positions.indexOf(currentPosition);
+    try {
+      // Send NEXT command to device
+      await bluetoothService.sendCommand(BluetoothCommand.NEXT);
+      
+      // Update Redux state to next position
+      dispatch(moveToNextPosition());
+      
+      // Position sync will happen automatically via useEffect
+      console.log('✅ Moved to next position');
+    } catch (error) {
+      console.error('Error moving to next position:', error);
+      Alert.alert('Error', `Failed to move to next position: ${error}`);
+    }
+  };
 
-    if (currentIndex > 0) {
-      try {
-        setIsLoading(true);
-        await bluetoothService.sendCommand(BluetoothCommand.PREVIOUS);
-        const newPosition = positions[currentIndex - 1];
-        bluetoothService.setCurrentPosition(newPosition);
-        dispatch(moveToPreviousPosition());
-      } catch (error) {
-        Alert.alert('Error', `Failed to move to previous position: ${error}`);
-      } finally {
-        setIsLoading(false);
-      }
+  const handlePreviousPosition = async () => {
+    if (!isConnected) {
+      Alert.alert('Error', 'Device not connected');
+      return;
+    }
+
+    if (isCapturing) {
+      Alert.alert('Error', 'Stop capture before changing position');
+      return;
+    }
+
+    try {
+      // Send PREVIOUS command to device
+      await bluetoothService.sendCommand(BluetoothCommand.PREVIOUS);
+      
+      // Update Redux state to previous position
+      dispatch(moveToPreviousPosition());
+      
+      // Position sync will happen automatically via useEffect
+      console.log('✅ Moved to previous position');
+    } catch (error) {
+      console.error('Error moving to previous position:', error);
+      Alert.alert('Error', `Failed to move to previous position: ${error}`);
     }
   };
 
@@ -439,7 +429,6 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   }
 
   const positions: Position[] = ['vat', 'pit', 'kaf'];
-  const currentIndex = positions.indexOf(currentPosition);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -457,47 +446,8 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
           </View>
         </View>
 
-        {/* 🎛️ Intensity Selection */}
-        <View style={styles.intensitySelectionContainer}>
-          <Text style={styles.intensitySelectionLabel}>Sensor Intensity</Text>
-          <View style={styles.intensitySelectionButtons}>
-            <TouchableOpacity
-              style={[
-                styles.intensitySelectionButton,
-                currentIntensity === 'High' && styles.intensitySelectionActive,
-                isLoading && styles.disabledButton,
-              ]}
-              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_4f)}
-              disabled={isLoading}
-            >
-              <Text style={styles.intensitySelectionText}>4f</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.intensitySelectionButton,
-                currentIntensity === 'Medium' && styles.intensitySelectionActive,
-                isLoading && styles.disabledButton,
-              ]}
-              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_3f)}
-              disabled={isLoading}
-            >
-              <Text style={styles.intensitySelectionText}>3f</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.intensitySelectionButton,
-                currentIntensity === 'Low' && styles.intensitySelectionActive,
-                isLoading && styles.disabledButton,
-              ]}
-              onPress={() => handleIntensityChange(BluetoothCommand.INTENSITY_2f)}
-              disabled={isLoading}
-            >
-              <Text style={styles.intensitySelectionText}>2f</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+        {/* 🎛️ Intensity Selection - Removed for 3-sensor device */}
+        {/* The new device uses numeric commands (1, 2, 3, 4) for sensor selection */}
 
         {/* 🎯 Position Status Cards */}
         <View style={styles.positionContainer}>
@@ -582,19 +532,18 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
           </View>
 
 
-          {/* Navigation Controls */}
+          {/* Position Navigation Controls */}
           <View style={styles.navigationControls}>
             <TouchableOpacity
               style={[
                 styles.button,
                 styles.navButton,
-                (isCapturing || currentIndex === 0 || isLoading) &&
-                  styles.disabledButton,
+                (isCapturing || isLoading) && styles.disabledButton,
               ]}
               onPress={handlePreviousPosition}
-              disabled={isCapturing || currentIndex === 0 || isLoading}
+              disabled={isCapturing || isLoading}
             >
-              <Text style={styles.buttonText}>← Previous</Text>
+              <Text style={styles.buttonText}>◀ Previous</Text>
             </TouchableOpacity>
 
             <View style={styles.positionIndicator}>
@@ -607,19 +556,12 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
               style={[
                 styles.button,
                 styles.navButton,
-                (isCapturing ||
-                  currentIndex === positions.length - 1 ||
-                  isLoading) &&
-                  styles.disabledButton,
+                (isCapturing || isLoading) && styles.disabledButton,
               ]}
               onPress={handleNextPosition}
-              disabled={
-                isCapturing ||
-                currentIndex === positions.length - 1 ||
-                isLoading
-              }
+              disabled={isCapturing || isLoading}
             >
-              <Text style={styles.buttonText}>Next →</Text>
+              <Text style={styles.buttonText}>Next ▶</Text>
             </TouchableOpacity>
           </View>
 
@@ -922,6 +864,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 12,
+    justifyContent: 'space-between',
+  },
+  navButton: {
+    flex: 1,
+    backgroundColor: '#2196F3',
+    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    margin: 4,
+    alignItems: 'center',
+  },
+  positionIndicator: {
+    flex: 0.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#E3F2FD',
+    borderRadius: 8,
+    paddingVertical: 12,
+    margin: 4,
+  },
+  positionText: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#2196F3',
   },
   resetControls: {
     flexDirection: 'row',
@@ -941,10 +907,6 @@ const styles = StyleSheet.create({
   stopButton: {
     backgroundColor: '#F44336',
   },
-  navButton: {
-    flex: 0.3,
-    backgroundColor: '#FF9800',
-  },
   resetButton: {
     backgroundColor: '#9E9E9E',
   },
@@ -956,20 +918,6 @@ const styles = StyleSheet.create({
     color: 'white',
     fontWeight: '600',
     fontSize: 14,
-  },
-  positionIndicator: {
-    flex: 0.4,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#E0E0E0',
-    borderRadius: 8,
-    margin: 4,
-    paddingVertical: 12,
-  },
-  positionText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
   },
   summaryContainer: {
     backgroundColor: 'white',
