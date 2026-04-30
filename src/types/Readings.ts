@@ -10,9 +10,10 @@ export interface NaadiReading {
 }
 
 export interface PpgReading {
-  position: Position; // vat, pit, kaf  
-  red: number; // Red LED value
-  ir: number; // IR LED value
+  position: Position; // vat, pit, kaf
+  // Position-specific values (only one position per reading)
+  red: number; // Red LED value for this position
+  ir: number; // IR LED value for this position
   timestamp: number;
 }
 

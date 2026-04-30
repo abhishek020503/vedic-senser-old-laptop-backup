@@ -25,6 +25,7 @@
     "react-native-safe-area-context": "^5.6.1",
     "react-native-screens": "^4.15.4",
     "react-native-share": "^12.2.0",
+    "react-native-svg": "^15.15.0",
     "react-native-vision-camera": "^4.7.2",
     "react-redux": "^9.2.0",
     "redux-persist": "^6.0.0"

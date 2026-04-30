@@ -130,14 +130,31 @@ export function convertToBase64(
   data: string | number | Uint8Array | ArrayBuffer,
 ): string {
   try {
+    // Validate input
+    if (data === null || data === undefined) {
+      throw new Error('Cannot convert null or undefined to base64');
+    }
+
     // 🎯 For Uint8Array/ArrayBuffer: Convert raw bytes directly to base64
     // This preserves the integer byte values (e.g., 1 stays as byte 0x01, not string "1")
     if (data instanceof Uint8Array) {
+      // Validate Uint8Array is not empty
+      if (data.length === 0) {
+        throw new Error('Cannot convert empty Uint8Array to base64');
+      }
+
       // Convert Uint8Array directly to base64 without string conversion
       // This ensures integer 1 is sent as byte 0x01, not as string "1"
-      const binaryString = String.fromCharCode(...data);
+      // Use Array.from() to avoid potential spread operator issues with large arrays
+      const binaryString = String.fromCharCode.apply(null, Array.from(data));
+      
       if (typeof btoa !== 'undefined') {
-        return btoa(binaryString);
+        try {
+          return btoa(binaryString);
+        } catch (btoaError) {
+          console.error('❌ btoa failed for Uint8Array:', btoaError);
+          throw new Error(`btoa encoding failed: ${btoaError instanceof Error ? btoaError.message : String(btoaError)}`);
+        }
       } else {
         // Fallback: Try react-native-base64
         try {
@@ -149,14 +166,24 @@ export function convertToBase64(
         } catch (requireError) {
           console.warn('⚠️ react-native-base64 not available:', requireError);
         }
-        throw new Error('No base64 encoding method available');
+        throw new Error('No base64 encoding method available (btoa not found)');
       }
     } else if (data instanceof ArrayBuffer) {
       // ArrayBuffer: Convert to Uint8Array first, then to base64
+      if (data.byteLength === 0) {
+        throw new Error('Cannot convert empty ArrayBuffer to base64');
+      }
+
       const uint8Array = new Uint8Array(data);
-      const binaryString = String.fromCharCode(...uint8Array);
+      const binaryString = String.fromCharCode.apply(null, Array.from(uint8Array));
+      
       if (typeof btoa !== 'undefined') {
-        return btoa(binaryString);
+        try {
+          return btoa(binaryString);
+        } catch (btoaError) {
+          console.error('❌ btoa failed for ArrayBuffer:', btoaError);
+          throw new Error(`btoa encoding failed: ${btoaError instanceof Error ? btoaError.message : String(btoaError)}`);
+        }
       } else {
         // Fallback: Try react-native-base64
         try {
@@ -168,7 +195,7 @@ export function convertToBase64(
         } catch (requireError) {
           console.warn('⚠️ react-native-base64 not available:', requireError);
         }
-        throw new Error('No base64 encoding method available');
+        throw new Error('No base64 encoding method available (btoa not found)');
       }
     }
 
@@ -179,15 +206,30 @@ export function convertToBase64(
     } else if (typeof data === 'number') {
       // For numbers, convert to string (but this path shouldn't be used for commands)
       // Commands should be sent as Uint8Array to preserve integer byte values
+      if (!isFinite(data)) {
+        throw new Error('Cannot convert non-finite number to base64');
+      }
       stringData = data.toString();
     } else {
       // Fallback: Convert to string
       stringData = String(data);
     }
 
+    // Validate string is not empty (empty strings are valid, but log for debugging)
+    if (stringData.length === 0) {
+      console.warn('⚠️ Converting empty string to base64');
+    }
+
     // Use btoa for base64 encoding (available in React Native)
     if (typeof btoa !== 'undefined') {
-      return btoa(stringData);
+      try {
+        return btoa(stringData);
+      } catch (btoaError) {
+        console.error('❌ btoa failed for string:', btoaError);
+        console.error('  - String length:', stringData.length);
+        console.error('  - String preview:', stringData.substring(0, 100));
+        throw new Error(`btoa encoding failed: ${btoaError instanceof Error ? btoaError.message : String(btoaError)}`);
+      }
     } else {
       // Fallback: Try react-native-base64 if btoa not available
       try {
@@ -201,10 +243,14 @@ export function convertToBase64(
       } catch (requireError) {
         console.warn('⚠️ react-native-base64 not available:', requireError);
       }
-      throw new Error('No base64 encoding method available');
+      throw new Error('No base64 encoding method available (btoa not found)');
     }
   } catch (error) {
     console.error('❌ Error converting to base64:', error);
+    console.error('  - Input type:', typeof data);
+    console.error('  - Input value:', data);
+    console.error('  - Is Uint8Array:', data instanceof Uint8Array);
+    console.error('  - Is ArrayBuffer:', data instanceof ArrayBuffer);
     throw new Error(
       `Failed to convert data to base64: ${
         error instanceof Error ? error.message : String(error)

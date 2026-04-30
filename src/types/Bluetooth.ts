@@ -7,15 +7,14 @@ export interface BleDevice {
 }
 
 // 🎯 3-Sensor Interference Device Commands
-// Commands send character values: 'a', 'b', 'c', 'd', 'e', 'w', 'p', 'r'
+// Commands send character values: 'a', 'b', 'c', 'd', 'e', 'r'
+// Navigation is done by sending VAT/PIT/KAF commands directly
 export enum BluetoothCommand {
   VAT = 'a', // Reads only VAT sensor - sends "a" (base64: YQ==)
   PIT = 'b', // Reads only PIT sensor - sends "b" (base64: Yg==)
   KAF = 'c', // Reads only KAF sensor - sends "c" (base64: Yw==)
   ALL_THREE = 'd', // Reads from all three sensors - sends "d" (base64: ZA==)
-  OFF = 'e', // Switches off the device - DO NOT CALL (kept for reference only)
-  NEXT = 'w', // Move to next position - sends "w" (base64: dw==)
-  PREVIOUS = 'p', // Move to previous position - sends "p" (base64: cA==)
+  OFF = 'e', // Switches off the device - sends "e" (base64: ZQ==)
   RESET = 'r', // Reset device - sends "r" (base64: cg==)
 }
 

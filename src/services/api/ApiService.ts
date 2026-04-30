@@ -83,9 +83,8 @@ export class ApiService {
   }
 
   /**
-   * PPG API submission method - COMMENTED OUT as requested
+   * PPG API submission method
    */
-  /*
   public async submitPpgReadings({
     readings,
     user,
@@ -95,7 +94,6 @@ export class ApiService {
     user: User;
     deviceId: string;
   }): Promise<void> {
-    // PPG API submission commented out as per requirements
     if (readings.length === 0) {
       throw new Error('No PPG readings to submit');
     }
@@ -104,11 +102,27 @@ export class ApiService {
       throw new Error('User must have valid barcodeId or phoneNumber');
     }
 
+    // Generate a single batch_id for all readings in this submission
+    const batchId = Date.now();
+
+    // Group readings by position for better organization
+    const readingsByPosition = {
+      vat: readings.filter(r => r.position === 'vat'),
+      pit: readings.filter(r => r.position === 'pit'),
+      kaf: readings.filter(r => r.position === 'kaf'),
+    };
+
     const payload = {
       ppg_data: readings.map((r) => this.ppgReadingToJson(r)),
-      batch_id: Date.now(),
+      batch_id: batchId,
       user_id: UserUtils.getUserId(user),
       device_id: deviceId,
+      counts: {
+        vat: readingsByPosition.vat.length,
+        pit: readingsByPosition.pit.length,
+        kaf: readingsByPosition.kaf.length,
+        total: readings.length,
+      },
     };
 
     try {
@@ -116,6 +130,7 @@ export class ApiService {
       
       if (response.status === 200 || response.status === 201) {
         console.log(`✅ PPG readings submitted successfully: ${readings.length} readings`);
+        console.log(`   VAT: ${readingsByPosition.vat.length}, PIT: ${readingsByPosition.pit.length}, KAF: ${readingsByPosition.kaf.length}`);
       } else {
         throw new Error(`Server returned ${response.status}: ${response.statusText}`);
       }
@@ -124,7 +139,6 @@ export class ApiService {
       throw error;
     }
   }
-  */
 
   /**
    * Make HTTP request with timeout and error handling
@@ -179,12 +193,13 @@ export class ApiService {
   }
 
   /**
-   * Convert PpgReading to JSON format matching Flutter implementation
+   * Convert PpgReading to JSON format for API submission
    */
   private ppgReadingToJson(reading: PpgReading): any {
     return {
       position: reading.position,
-      values: reading.values,
+      red: reading.red,
+      ir: reading.ir,
       timestamp: reading.timestamp,
     };
   }

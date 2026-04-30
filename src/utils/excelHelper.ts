@@ -65,18 +65,24 @@ export const EXCEL_COLUMN_MAPPING = {
   ppgReadings: {
     sheetName: 'PPG Readings',
     headers: [
-      'Position',
       'Reading #',
-      'Red',
-      'IR',
+      'Vat_red',
+      'Vat_ir',
+      'Pit_red',
+      'Pit_ir',
+      'Kaf_red',
+      'Kaf_ir',
       'Timestamp',
       'Date Time',
     ],
     columnKeys: {
-      position: 'Position',
       readingNumber: 'Reading #',
-      red: 'Red',
-      ir: 'IR',
+      vatRed: 'Vat_red',
+      vatIr: 'Vat_ir',
+      pitRed: 'Pit_red',
+      pitIr: 'Pit_ir',
+      kafRed: 'Kaf_red',
+      kafIr: 'Kaf_ir',
       timestamp: 'Timestamp',
       dateTime: 'Date Time',
     },
@@ -223,7 +229,7 @@ export function createDynamicUserDetailsSheet(
           availablePositions: analysis.ppgPositions,
           data: analysis.ppgPositions.reduce((acc, pos) => {
             const readings = ppgReadings[pos];
-            // Each PPG reading has red and ir values (2 data points per reading)
+            // Each PPG reading has 2 values (red, ir) for its position
             const totalDataPoints = readings.length * 2;
 
             acc[pos] = {
@@ -233,7 +239,7 @@ export function createDynamicUserDetailsSheet(
             return acc;
           }, {} as Record<Position, any>),
           totalReadings: analysis.totalPpg,
-          totalDataPoints: analysis.totalPpg * 2, // Each reading has red + ir
+          totalDataPoints: analysis.totalPpg * 2, // Each reading has 2 values (red, ir)
         }
       : null,
   };
@@ -296,24 +302,13 @@ export function createDynamicPpgSheet(
   ppgReadings: Record<Position, PpgReading[]>,
   availablePositions: Position[],
 ) {
-  const allReadings: Array<{
-    position: Position;
-    readingNumber: number;
-    red: number;
-    ir: number;
-    timestamp: number;
-  }> = [];
+  // Collect all readings from all positions
+  const allReadings: PpgReading[] = [];
 
   // Only process positions that have data
   availablePositions.forEach(position => {
-    ppgReadings[position].forEach((reading, readingIndex) => {
-      allReadings.push({
-        position,
-        readingNumber: readingIndex + 1,
-        red: reading.red,
-        ir: reading.ir,
-        timestamp: reading.timestamp,
-      });
+    ppgReadings[position].forEach((reading) => {
+      allReadings.push(reading);
     });
   });
 
@@ -326,21 +321,24 @@ export function createDynamicPpgSheet(
     })`,
     availablePositions,
     headers: EXCEL_COLUMN_MAPPING.ppgReadings.headers,
-    data: allReadings.map(reading => [
-      reading.position.toUpperCase(),
-      reading.readingNumber,
-      Number(reading.red), // Red LED value
-      Number(reading.ir), // IR LED value
-      reading.timestamp,
-      new Date(reading.timestamp).toLocaleString(),
-    ]),
+      data: allReadings.map((reading, index) => [
+        index + 1, // Reading #
+        reading.position === 'vat' ? Number(reading.red) : '',   // Vat_red
+        reading.position === 'vat' ? Number(reading.ir) : '',    // Vat_ir
+        reading.position === 'pit' ? Number(reading.red) : '',   // Pit_red
+        reading.position === 'pit' ? Number(reading.ir) : '',    // Pit_ir
+        reading.position === 'kaf' ? Number(reading.red) : '',   // Kaf_red
+        reading.position === 'kaf' ? Number(reading.ir) : '',    // Kaf_ir
+        reading.timestamp,
+        new Date(reading.timestamp).toLocaleString(),
+      ]),
     summary: {
       totalReadings: allReadings.length,
-      totalDataPoints: allReadings.length * 2, // Each reading has red + ir
+      totalDataPoints: allReadings.length * 2, // Each reading has 2 values (red, ir)
       positionBreakdown: availablePositions.reduce((acc, pos) => {
         acc[pos] = {
           readings: ppgReadings[pos].length,
-          dataPoints: ppgReadings[pos].length * 2, // Each reading has red + ir
+          dataPoints: ppgReadings[pos].length * 2, // Each reading has 2 values (red, ir)
         };
         return acc;
       }, {} as Record<Position, any>),

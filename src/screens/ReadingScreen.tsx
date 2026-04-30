@@ -19,6 +19,7 @@ import {
   stopCapture,
   resetAllReadings,
   resetCurrentPosition,
+  setCurrentPosition,
   initializeReading,
   moveToNextPosition,
   moveToPreviousPosition,
@@ -33,6 +34,7 @@ import { ExcelExportService } from '../services/export/ExcelExportService';
 import { SubmissionSuccessDialog } from '../components/SubmissionSuccessDialog';
 import { ReadingUtils } from '../services/data/ReadingUtils';
 import { ApiService } from '../services/api/ApiService';
+import { LivePpgChart } from '../components/charts/LivePpgChart';
 
 export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   const dispatch = useAppDispatch();
@@ -59,6 +61,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
   const [isSubmitting, setIsSubmitting] = useState(false); // Added submission state
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [submissionSummary, setSubmissionSummary] = useState<any>(null);
+  const [showGraph, setShowGraph] = useState(false); // Toggle for graph view
 
   useEffect(() => {
     if (!isConnected) {
@@ -165,11 +168,22 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
 
     try {
+      console.log('📱 ========== UI: START CAPTURE START ==========');
       setIsLoading(true);
       await bluetoothService.startCapture();
       dispatch(startCapture());
+      console.log('✅ UI: Start capture successful');
+      console.log('✅ ========== UI: START CAPTURE SUCCESS ==========');
     } catch (error) {
-      Alert.alert('Error', `Failed to start capture: ${error}`);
+      console.error('❌ ========== UI: START CAPTURE ERROR START ==========');
+      console.error('❌ Error in handleStartCapture:', error);
+      console.error('❌ Error type:', typeof error);
+      console.error('❌ Error constructor:', error?.constructor?.name);
+      console.error('❌ Error message:', error instanceof Error ? error.message : String(error));
+      console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('❌ ========== UI: START CAPTURE ERROR END ==========');
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      Alert.alert('Error', `Failed to start capture: ${errorMessage}`);
     } finally {
       setIsLoading(false);
     }
@@ -188,6 +202,59 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
       dispatch(stopCapture());
     } catch (error) {
       Alert.alert('Error', `Failed to stop capture: ${error}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // 🎯 CORE: Start Capture All (ALL_THREE mode)
+  const handleStartCaptureAll = async () => {
+    if (!isConnected) {
+      Alert.alert('Error', 'Device not connected');
+      return;
+    }
+
+    // Check if any position has reached target
+    const positions: Position[] = ['vat', 'pit', 'kaf'];
+    const reachedTarget = positions.some(
+      pos => readingCounts[pos] >= targetReadingsPerPosition
+    );
+
+    if (reachedTarget) {
+      Alert.alert(
+        'Position Complete',
+        'One or more positions already have the target readings. Reset positions to retake.',
+      );
+      return;
+    }
+
+    try {
+      console.log('📱 ========== UI: START CAPTURE ALL (ALL_THREE) START ==========');
+      setIsLoading(true);
+      
+      // Set ALL_THREE mode first, then start capture
+      // startCapture() will check isAllThreeMode and send the appropriate command
+      // We need to set the mode before calling startCapture()
+      // Since we can't set it directly, we'll send the command to set the mode,
+      // but it won't start capture automatically anymore (we removed that)
+      await bluetoothService.sendCommand(BluetoothCommand.ALL_THREE);
+      
+      // Now explicitly start capture - this will send the command again and start polling
+      await bluetoothService.startCapture();
+      dispatch(startCapture());
+      
+      console.log('✅ UI: Start capture all successful');
+      console.log('✅ ========== UI: START CAPTURE ALL SUCCESS ==========');
+    } catch (error) {
+      console.error('❌ ========== UI: START CAPTURE ALL ERROR START ==========');
+      console.error('❌ Error in handleStartCaptureAll:', error);
+      console.error('❌ Error type:', typeof error);
+      console.error('❌ Error constructor:', error?.constructor?.name);
+      console.error('❌ Error message:', error instanceof Error ? error.message : String(error));
+      console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('❌ ========== UI: START CAPTURE ALL ERROR END ==========');
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      Alert.alert('Error', `Failed to start capture all: ${errorMessage}`);
     } finally {
       setIsLoading(false);
     }
@@ -220,7 +287,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
   };
 
-  // 🎯 CORE: Position Navigation
+  // 🎯 CORE: Position Navigation - Uses VAT/PIT/KAF commands directly
   const handleNextPosition = async () => {
     if (!isConnected) {
       Alert.alert('Error', 'Device not connected');
@@ -233,17 +300,52 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
 
     try {
-      // Send NEXT command to device
-      await bluetoothService.sendCommand(BluetoothCommand.NEXT);
+      // Determine next position
+      const positions: Position[] = ['vat', 'pit', 'kaf'];
+      const currentIndex = positions.indexOf(currentPosition);
+      const nextIndex = currentIndex + 1;
+      
+      if (nextIndex >= positions.length) {
+        Alert.alert('Info', 'Already at last position (KAF)');
+        return;
+      }
+
+      const nextPosition = positions[nextIndex];
+      let command: BluetoothCommand;
+
+      // Send the appropriate command for the next position
+      switch (nextPosition) {
+        case 'vat':
+          command = BluetoothCommand.VAT;
+          break;
+        case 'pit':
+          command = BluetoothCommand.PIT;
+          break;
+        case 'kaf':
+          command = BluetoothCommand.KAF;
+          break;
+        default:
+          throw new Error(`Unknown position: ${nextPosition}`);
+      }
+
+      console.log(`📤 Navigating to ${nextPosition.toUpperCase()} position...`);
+      await bluetoothService.sendCommand(command);
       
       // Update Redux state to next position
       dispatch(moveToNextPosition());
       
       // Position sync will happen automatically via useEffect
-      console.log('✅ Moved to next position');
+      console.log(`✅ Moved to ${nextPosition.toUpperCase()} position`);
     } catch (error) {
-      console.error('Error moving to next position:', error);
-      Alert.alert('Error', `Failed to move to next position: ${error}`);
+      console.error('❌ ========== UI: NEXT POSITION ERROR START ==========');
+      console.error('❌ Error moving to next position:', error);
+      console.error('❌ Error type:', typeof error);
+      console.error('❌ Error constructor:', error?.constructor?.name);
+      console.error('❌ Error message:', error instanceof Error ? error.message : String(error));
+      console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('❌ ========== UI: NEXT POSITION ERROR END ==========');
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      Alert.alert('Error', `Failed to move to next position: ${errorMessage}`);
     }
   };
 
@@ -259,17 +361,52 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     }
 
     try {
-      // Send PREVIOUS command to device
-      await bluetoothService.sendCommand(BluetoothCommand.PREVIOUS);
+      // Determine previous position
+      const positions: Position[] = ['vat', 'pit', 'kaf'];
+      const currentIndex = positions.indexOf(currentPosition);
+      const prevIndex = currentIndex - 1;
+      
+      if (prevIndex < 0) {
+        Alert.alert('Info', 'Already at first position (VAT)');
+        return;
+      }
+
+      const prevPosition = positions[prevIndex];
+      let command: BluetoothCommand;
+
+      // Send the appropriate command for the previous position
+      switch (prevPosition) {
+        case 'vat':
+          command = BluetoothCommand.VAT;
+          break;
+        case 'pit':
+          command = BluetoothCommand.PIT;
+          break;
+        case 'kaf':
+          command = BluetoothCommand.KAF;
+          break;
+        default:
+          throw new Error(`Unknown position: ${prevPosition}`);
+      }
+
+      console.log(`📤 Navigating to ${prevPosition.toUpperCase()} position...`);
+      await bluetoothService.sendCommand(command);
       
       // Update Redux state to previous position
       dispatch(moveToPreviousPosition());
       
       // Position sync will happen automatically via useEffect
-      console.log('✅ Moved to previous position');
+      console.log(`✅ Moved to ${prevPosition.toUpperCase()} position`);
     } catch (error) {
-      console.error('Error moving to previous position:', error);
-      Alert.alert('Error', `Failed to move to previous position: ${error}`);
+      console.error('❌ ========== UI: PREVIOUS POSITION ERROR START ==========');
+      console.error('❌ Error moving to previous position:', error);
+      console.error('❌ Error type:', typeof error);
+      console.error('❌ Error constructor:', error?.constructor?.name);
+      console.error('❌ Error message:', error instanceof Error ? error.message : String(error));
+      console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('❌ ========== UI: PREVIOUS POSITION ERROR END ==========');
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      Alert.alert('Error', `Failed to move to previous position: ${errorMessage}`);
     }
   };
 
@@ -280,19 +417,50 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
       return;
     }
 
-    Alert.alert('Reset Device', 'Reset all positions and return to VAT?', [
+    Alert.alert('Reset All', 'This will clear all data from all positions and return to VAT. Continue?', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Reset',
+        text: 'Reset All',
         style: 'destructive',
         onPress: async () => {
           try {
             setIsLoading(true);
-            await bluetoothService.resetDevice();
+            
+            // Reset all reading counts in BluetoothService first
             bluetoothService.resetAllReadingCounts();
+            
+            // Reset all data in Redux state (this also sets position to VAT)
             dispatch(resetAllReadings());
+            
+            // Explicitly set position to VAT in Redux (redundant but ensures it's set)
+            dispatch(setCurrentPosition('vat'));
+            
+            // Sync BluetoothService position to VAT
+            bluetoothService.syncPositionWithStore('vat');
+            
+            // Send VAT command ('a') to device to navigate to VAT position
+            if (isConnected) {
+              try {
+                console.log('📤 Sending VAT command (a) to device after reset...');
+                await bluetoothService.sendCommand(BluetoothCommand.VAT);
+                console.log('✅ VAT command sent successfully');
+              } catch (error) {
+                console.warn('⚠️ Error sending VAT command to device:', error);
+                // Continue even if device command fails
+              }
+            }
+            
+            console.log('✅ Reset All: All data cleared, position set to VAT, and VAT command sent');
           } catch (error) {
-            Alert.alert('Error', `Failed to reset device: ${error}`);
+            console.error('❌ ========== UI: RESET DEVICE ERROR START ==========');
+            console.error('❌ Error in handleResetDevice:', error);
+            console.error('❌ Error type:', typeof error);
+            console.error('❌ Error constructor:', error?.constructor?.name);
+            console.error('❌ Error message:', error instanceof Error ? error.message : String(error));
+            console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+            console.error('❌ ========== UI: RESET DEVICE ERROR END ==========');
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            Alert.alert('Error', `Failed to reset device: ${errorMessage}`);
           } finally {
             setIsLoading(false);
           }
@@ -308,28 +476,32 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
       return;
     }
 
-    // Collect all Naadi readings from all positions
-    const allNaadiReadings = [
-      ...naadiReadings.vat,
-      ...naadiReadings.pit,
-      ...naadiReadings.kaf,
+    // Collect all PPG readings from all positions
+    const allPpgReadings = [
+      ...ppgReadings.vat,
+      ...ppgReadings.pit,
+      ...ppgReadings.kaf,
     ];
 
-    // Get submission status
-    const submissionStatus = apiService.getSubmissionStatus(
-      allNaadiReadings,
-      user,
-    );
-
-    if (!submissionStatus.canSubmit) {
-      Alert.alert('Cannot Submit', submissionStatus.reason || 'Unknown error');
+    if (allPpgReadings.length === 0) {
+      Alert.alert('Cannot Submit', 'No PPG readings to submit');
       return;
     }
+
+    if (!user.barcodeId && !user.phoneNumber) {
+      Alert.alert('Cannot Submit', 'User must have a barcode ID or phone number');
+      return;
+    }
+
+    // Count readings by position
+    const vatCount = ppgReadings.vat.length;
+    const pitCount = ppgReadings.pit.length;
+    const kafCount = ppgReadings.kaf.length;
 
     // Show confirmation dialog
     Alert.alert(
       'Submit to Server',
-      `Submit ${submissionStatus.readingCount} readings to server?\n\nUser: ${user.name}\nID: ${submissionStatus.userId}\n\nThis will send data to:\nmadmachines.datasyndicate.in`,
+      `Submit ${allPpgReadings.length} PPG readings to server?\n\nUser: ${user.name}\nID: ${user.barcodeId || user.phoneNumber}\n\nReadings:\nVAT: ${vatCount}\nPIT: ${pitCount}\nKAF: ${kafCount}\n\nThis will send data to:\nmadmachines.datasyndicate.in`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -350,25 +522,35 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     try {
       setIsSubmitting(true);
 
-      // Collect all Naadi readings from all positions
-      const allNaadiReadings = [
-        ...naadiReadings.vat,
-        ...naadiReadings.pit,
-        ...naadiReadings.kaf,
+      // Collect all PPG readings from all positions
+      const allPpgReadings = [
+        ...ppgReadings.vat,
+        ...ppgReadings.pit,
+        ...ppgReadings.kaf,
       ];
 
-      // Submit to server (matches Flutter implementation)
-      await apiService.submitReadings({
-        readings: allNaadiReadings,
+      if (allPpgReadings.length === 0) {
+        Alert.alert('Error', 'No PPG readings to submit');
+        return;
+      }
+
+      // Submit PPG readings to server
+      await apiService.submitPpgReadings({
+        readings: allPpgReadings,
         user: user,
         deviceId: connectedDevice.id,
       });
 
       // Create summary for dialog
-      const summary = ReadingUtils.createSummaryFromReadings(naadiReadings);
+      const vatCount = ppgReadings.vat.length;
+      const pitCount = ppgReadings.pit.length;
+      const kafCount = ppgReadings.kaf.length;
+      
       setSubmissionSummary({
-        summary,
-        totalReadings: allNaadiReadings.length,
+        totalReadings: allPpgReadings.length,
+        vatCount,
+        pitCount,
+        kafCount,
       });
       setShowSuccessDialog(true);
     } catch (error) {
@@ -376,7 +558,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 
       Alert.alert(
         'Submission Failed',
-        `Failed to submit data to server:\n\n${
+        `Failed to submit PPG data to server:\n\n${
           error instanceof Error ? error.message : 'Unknown error'
         }\n\nPlease check your internet connection and try again.`,
         [
@@ -400,15 +582,69 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 
     Alert.alert(
       'Reset Position',
-      `Reset ${currentPosition.toUpperCase()} position readings?`,
+      `This will clear all stored data for ${currentPosition.toUpperCase()} position. Continue?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Reset',
           style: 'destructive',
           onPress: () => {
+            // Reset reading count in BluetoothService for current position
             bluetoothService.resetPositionReadingCount(currentPosition);
+            
+            // Reset all data for current position in Redux state
+            // This clears: naadiReadings, ppgReadings, readingCounts for current position
             dispatch(resetCurrentPosition());
+            
+            console.log(`✅ Reset ${currentPosition.toUpperCase()}: Data cleared for current position`);
+          },
+        },
+      ],
+    );
+  };
+
+  // 🎯 CORE: Turn Off Device
+  const handleTurnOffDevice = async () => {
+    if (!isConnected) {
+      Alert.alert('Error', 'Device not connected');
+      return;
+    }
+
+    Alert.alert(
+      'Turn Off Device',
+      'Are you sure you want to turn off the device? This will send the OFF command to shut down the device.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Turn Off',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setIsLoading(true);
+              
+              // Stop any ongoing capture first
+              if (isCapturing) {
+                bluetoothService.stopCaptureInternal();
+                dispatch(stopCapture());
+              }
+              
+              // Send OFF command to device
+              console.log('📤 Sending OFF command to device...');
+              await bluetoothService.sendCommand(BluetoothCommand.OFF);
+              console.log('✅ OFF command sent successfully');
+              
+              Alert.alert(
+                'Device Turned Off',
+                'The OFF command has been sent to the device. The device should now be switched off.',
+                [{ text: 'OK' }]
+              );
+            } catch (error) {
+              console.error('❌ Error sending OFF command:', error);
+              const errorMessage = error instanceof Error ? error.message : String(error);
+              Alert.alert('Error', `Failed to turn off device: ${errorMessage}`);
+            } finally {
+              setIsLoading(false);
+            }
           },
         },
       ],
@@ -428,8 +664,6 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
     );
   }
 
-  const positions: Position[] = ['vat', 'pit', 'kaf'];
-
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView style={styles.scrollView}>
@@ -448,55 +682,6 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 
         {/* 🎛️ Intensity Selection - Removed for 3-sensor device */}
         {/* The new device uses numeric commands (1, 2, 3, 4) for sensor selection */}
-
-        {/* 🎯 Position Status Cards */}
-        <View style={styles.positionContainer}>
-          <Text style={styles.sectionTitle}>Position Progress</Text>
-          <View style={styles.positionCards}>
-            {positions.map(position => (
-              <PositionCard
-                key={position}
-                position={position}
-                count={readingCounts[position]}
-                isActive={position === currentPosition}
-                isComplete={
-                  readingCounts[position] >= targetReadingsPerPosition
-                }
-                targetCount={targetReadingsPerPosition}
-              />
-            ))}
-          </View>
-        </View>
-
-        {/* 📊 Current Reading Display */}
-        <View style={styles.currentReadingContainer}>
-          <Text style={styles.sectionTitle}>
-            Current {currentPosition.toUpperCase()} Reading
-          </Text>
-          <View style={styles.readingCard}>
-            {latestNaadiReading ? (
-              <>
-                <View style={styles.readingRow}>
-                  <Text style={styles.readingLabel}>Value:</Text>
-                  <Text style={styles.readingValue}>
-                    {latestNaadiReading.amount.toFixed(2)}
-                  </Text>
-                </View>
-                <View style={styles.readingRow}>
-                  <Text style={styles.readingLabel}>Pressure:</Text>
-                  <Text style={styles.readingValue}>
-                    {currentPressure?.toFixed(2) || 'N/A'}
-                  </Text>
-                </View>
-                <Text style={styles.timestamp}>
-                  {new Date(latestNaadiReading.timestamp).toLocaleTimeString()}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.noReading}>No readings captured yet</Text>
-            )}
-          </View>
-        </View>
 
         {/* 🎮 Control Buttons */}
         <View style={styles.controlsContainer}>
@@ -531,6 +716,22 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
             </TouchableOpacity>
           </View>
 
+          {/* Read All Button */}
+          <View style={styles.readAllContainer}>
+            <TouchableOpacity
+              style={[
+                styles.button,
+                styles.readAllButton,
+                (isCapturing || isLoading) && styles.disabledButton,
+              ]}
+              onPress={handleStartCaptureAll}
+              disabled={isCapturing || isLoading}
+            >
+              <Text style={styles.buttonText}>
+                {isLoading ? 'Starting...' : 'Read All Positions'}
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           {/* Position Navigation Controls */}
           <View style={styles.navigationControls}>
@@ -541,7 +742,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
                 (isCapturing || isLoading) && styles.disabledButton,
               ]}
               onPress={handlePreviousPosition}
-              disabled={isCapturing || isLoading}
+              disabled={isCapturing || isLoading || currentPosition === 'vat'}
             >
               <Text style={styles.buttonText}>◀ Previous</Text>
             </TouchableOpacity>
@@ -559,7 +760,7 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
                 (isCapturing || isLoading) && styles.disabledButton,
               ]}
               onPress={handleNextPosition}
-              disabled={isCapturing || isLoading}
+              disabled={isCapturing || isLoading || currentPosition === 'kaf'}
             >
               <Text style={styles.buttonText}>Next ▶</Text>
             </TouchableOpacity>
@@ -593,6 +794,23 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
               <Text style={styles.buttonText}>Reset All</Text>
             </TouchableOpacity>
           </View>
+
+          {/* Turn Off Device Control */}
+          {/* <View style={styles.resetControls}>
+            <TouchableOpacity
+              style={[
+                styles.button,
+                styles.offButton,
+                (isCapturing || isLoading) && styles.disabledButton,
+              ]}
+              onPress={handleTurnOffDevice}
+              disabled={isCapturing || isLoading}
+            >
+              <Text style={styles.buttonText}>
+                {isLoading ? 'Turning Off...' : 'Turn Off Device'}
+              </Text>
+            </TouchableOpacity>
+          </View> */}
           <View style={styles.resetControls}>
             <TouchableOpacity
               style={[
@@ -626,47 +844,64 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
               </Text>
             </TouchableOpacity>
           </View>
+
+          {/* Graph Toggle Button */}
+          <View style={styles.graphToggleContainer}>
+            <TouchableOpacity
+              style={[
+                styles.button,
+                styles.graphToggleButton,
+                showGraph && styles.graphToggleButtonActive,
+              ]}
+              onPress={() => setShowGraph(!showGraph)}
+            >
+              <Text style={styles.buttonText}>
+                {showGraph ? '📊 Hide Graph' : '📈 Show Graph'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* 📈 Progress Summary */}
+        {/* Live Graph View */}
+        {showGraph && (
+          <LivePpgChart
+            ppgReadings={ppgReadings}
+            currentPosition={currentPosition}
+            isAllThreeMode={bluetoothService.isInAllThreeMode()}
+            isCapturing={isCapturing}
+          />
+        )}
+
+        {/* 📈 Session Summary */}
         <View style={styles.summaryContainer}>
           <Text style={styles.sectionTitle}>Session Summary</Text>
           
-          {/* Naadi Readings */}
-          <Text style={styles.summarySubtitle}>Naadi Readings (30 per position):</Text>
-          <Text style={styles.summaryText}>
-            VAT: {readingCounts.vat}/30 readings
-          </Text>
-          <Text style={styles.summaryText}>
-            PITTA: {readingCounts.pit}/30 readings
-          </Text>
-          <Text style={styles.summaryText}>
-            KAPHA: {readingCounts.kaf}/30 readings
-          </Text>
-          <Text style={styles.totalText}>
-            Naadi Total:{' '}
-            {Object.values(readingCounts).reduce(
-              (sum, count) => sum + count,
-              0,
-            )}
-            /90 readings
-          </Text>
+          {/* User Information */}
+          {user && (
+            <>
+              <Text style={styles.summarySubtitle}>User Information:</Text>
+              <Text style={styles.summaryText}>
+                Name: {user.name || 'N/A'}
+              </Text>
+              <Text style={styles.summaryText}>
+                Phone: {user.phoneNumber || 'N/A'}
+              </Text>
+            </>
+          )}
           
-          {/* PPG Readings */}
-          <Text style={styles.summarySubtitle}>PPG Readings (5,000 per position):</Text>
+          {/* PPG Readings Count */}
+          <Text style={styles.summarySubtitle}>PPG Readings:</Text>
           <Text style={styles.summaryText}>
-            VAT: {ppgReadings.vat.length.toLocaleString()}/5,000 readings
+            VAT: {ppgReadings.vat.length.toLocaleString()} readings
           </Text>
           <Text style={styles.summaryText}>
-            PITTA: {ppgReadings.pit.length.toLocaleString()}/5,000 readings
+            PITTA: {ppgReadings.pit.length.toLocaleString()} readings
           </Text>
           <Text style={styles.summaryText}>
-            KAPHA: {ppgReadings.kaf.length.toLocaleString()}/5,000 readings
+            KAPHA: {ppgReadings.kaf.length.toLocaleString()} readings
           </Text>
           <Text style={styles.totalText}>
-            PPG Total:{' '}
-            {(ppgReadings.vat.length + ppgReadings.pit.length + ppgReadings.kaf.length).toLocaleString()}
-            /15,000 readings
+            Total: {(ppgReadings.vat.length + ppgReadings.pit.length + ppgReadings.kaf.length).toLocaleString()} readings
           </Text>
         </View>
       </ScrollView>
@@ -707,29 +942,6 @@ export const ReadingScreen: React.FC<ReadingScreenProps> = ({ navigation }) => {
 };
 
 // Position Card Component
-const PositionCard: React.FC<{
-  position: Position;
-  count: number;
-  isActive: boolean;
-  isComplete: boolean;
-  targetCount: number;
-}> = ({ position, count, isActive, isComplete, targetCount }) => {
-  return (
-    <View
-      style={[
-        styles.positionCard,
-        isActive && styles.activeCard,
-        isComplete && styles.completeCard,
-      ]}
-    >
-      <Text style={styles.cardTitle}>{position.toUpperCase()}</Text>
-      <Text style={styles.cardCount}>
-        {count}/{targetCount}
-      </Text>
-      {isComplete && <Text style={styles.completeIcon}>✅</Text>}
-    </View>
-  );
-};
 
 const styles = StyleSheet.create({
   container: {
@@ -773,85 +985,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginBottom: 12,
     color: '#333',
-  },
-  positionContainer: {
-    marginBottom: 20,
-  },
-  positionCards: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  positionCard: {
-    flex: 1,
-    backgroundColor: 'white',
-    borderRadius: 8,
-    padding: 12,
-    margin: 4,
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: '#e0e0e0',
-  },
-  activeCard: {
-    borderColor: '#2196F3',
-    backgroundColor: '#E3F2FD',
-  },
-  completeCard: {
-    borderColor: '#4CAF50',
-    backgroundColor: '#E8F5E8',
-  },
-  cardTitle: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#666',
-    marginBottom: 4,
-  },
-  cardCount: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  completeIcon: {
-    fontSize: 16,
-    marginTop: 4,
-  },
-  currentReadingContainer: {
-    marginBottom: 20,
-  },
-  readingCard: {
-    backgroundColor: 'white',
-    borderRadius: 8,
-    padding: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-  },
-  readingRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  readingLabel: {
-    fontSize: 16,
-    color: '#666',
-  },
-  readingValue: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  timestamp: {
-    fontSize: 12,
-    color: '#999',
-    textAlign: 'right',
-    marginTop: 8,
-  },
-  noReading: {
-    fontSize: 16,
-    color: '#999',
-    textAlign: 'center',
-    fontStyle: 'italic',
   },
   controlsContainer: {
     marginBottom: 20,
@@ -907,8 +1040,18 @@ const styles = StyleSheet.create({
   stopButton: {
     backgroundColor: '#F44336',
   },
+  readAllButton: {
+    backgroundColor: '#FF9800',
+  },
+  readAllContainer: {
+    marginTop: 12,
+    marginBottom: 12,
+  },
   resetButton: {
     backgroundColor: '#9E9E9E',
+  },
+  offButton: {
+    backgroundColor: '#D32F2F',
   },
   disabledButton: {
     backgroundColor: '#CCCCCC',
@@ -943,6 +1086,16 @@ const styles = StyleSheet.create({
   },
   submitButton: {
     backgroundColor: '#8BC34A',
+  },
+  graphToggleButton: {
+    backgroundColor: '#9C27B0',
+  },
+  graphToggleButtonActive: {
+    backgroundColor: '#7B1FA2',
+  },
+  graphToggleContainer: {
+    marginTop: 12,
+    marginBottom: 12,
   },
   totalText: {
     fontSize: 16,
